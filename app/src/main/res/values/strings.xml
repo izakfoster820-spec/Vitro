@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Vitro</string>
+    <string name="library_title">Library</string>
+    <string name="library_empty_message">No shader packages installed yet.</string>
+</resources>
