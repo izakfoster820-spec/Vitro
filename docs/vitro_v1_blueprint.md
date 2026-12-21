@@ -4,7 +4,7 @@
 > **Input:** `Vitro v1.0 — Product & Technical Specification` (the "Spec") + locked product-owner decisions.
 > **Repository:** `izakfoster820-spec/Vitro` (branch `main`, initialized from `ag-starter`).
 > **Application ID / Namespace:** `com.izakfoster.vitro`.
-> **Status:** Finalized Blueprint — all architectural decisions locked; awaiting final review before Strike 0 begins. Every **Resolution** below overrides the Spec where they conflict.
+> **Status:** Approved Blueprint (5 review patches verified & applied). Every **Resolution** below overrides the Spec where they conflict.
 > **Date of platform facts:** December 2026 (Kotlin 2.5.0, AGP 9.x, Compose 1.13, Play requires `targetSdk = 36`).
 
 ---
@@ -59,14 +59,14 @@ Severity: 🔴 **Critical** (ships broken or bricks the wallpaper) · 🟠 **Hig
 
 | # | Finding | Sev | Resolution adopted |
 |---|---|---|---|
-| B1 | **"GLES 3.2 with fallback to 3.0" is a false choice.** Packages are `#version 300 es`, so no 3.2 feature is ever used. The engine's only real need is a **color-renderable half-float target**. That is core in ES 3.2 and an extension in 3.0/3.1. | 🟡 | **ES 3.0 is the baseline** (`<uses-feature android:glEsVersion="0x00030000" required="true"/>`). Request an ES 3 context. Choose the HDR format by **capability**, not by version, using the ladder in §3.3: `RGBA16F → R11F_G11F_B10F → RGBA8 (LDR fallback)`. |
+| B1 | **"GLES 3.2 with fallback to 3.0" is a false choice.** Packages are `#version 300 es`, so no 3.2 feature is ever used. The engine's only real need is a **color-renderable half-float target**, which still requires `EXT_color_buffer_float` (or `EXT_color_buffer_half_float` for `RGBA16F`) even on ES 3.2 (not core in ES 3.2 Table 8.10). | 🟡 | **ES 3.0 is the baseline** (`<uses-feature android:glEsVersion="0x00030000" required="true"/>`). Request an ES 3 context. Choose the HDR format by **capability + runtime FBO probe** (§3.3): `RGBA16F → R11F_G11F_B10F → RGBA8 (LDR fallback)`. |
 | B2 | **"sRGB output to the EGLSurface"** depends on `EGL_KHR_gl_colorspace`, which is unevenly supported on wallpaper surfaces. | 🟠 | Plain RGBA8888/RGBX window surface. Linear→sRGB encoding and **dithering** happen in the composite shader. Output is the same on every GPU, and gradients don't band (critical for space scenes). |
 | B3 | **"Balanced = 45–60 FPS" isn't defined, and fixed caps judder.** A 60 FPS cap on a 90 Hz panel paces 1-2-1-2. A 45 FPS cap on 120 Hz does too. | 🟠 | **Divisor pacing:** effective FPS = the largest `refreshRate / n` that is ≤ the tier cap. A 60 cap gives 60 on 60/120 Hz, 45 on 90 Hz, and 48 on 144 Hz. This is where the Spec's "45–60" actually comes from. Add `Surface.setFrameRate()` as a hint (API 30 = minSdk) and don't depend on it. |
-| B4 | **The Spec overestimates bloom cost.** Dual-Kawase running on ≤ ½-res mips costs less than one full-res read. The **scene pass** (raymarching) is almost all of the cost. Also, "55% scale" applies per axis, so it's **~30% of the pixels**. That is the real battery lever. | 🟡 | Tier table in §3.4. Bloom depth varies by tier, and **lower tiers start one mip deeper**, so the halo radius looks the same across tiers at about half the passes. |
+| B4 | **The Spec overestimates bloom cost.** Dual-Kawase running on ≤ ½-res mips costs less than one full-res read. The **scene pass** (raymarching) is almost all of the cost. Also, "55% scale" applies per axis, so it's **~30% of the pixels**. That is the real battery lever. | 🟡 | Tier table in §3.4. All tiers start bloom at **½-res** (avoiding direct 1×→¼× starfield/photon-ring firefly aliasing and sharing one prefilter path), scaling mip depth by tier (`3 / 5 / 6` levels = `5 / 9 / 11` passes). |
 | B5 | **NaN/Inf poisoning.** One NaN pixel from a package gets spread by Kawase into a black blob that covers the screen. AI-written shaders produce NaNs often (`pow(neg, x)`, `normalize(0)`). | 🟠 | Bloom prefilter sanitizes: `isnan/isinf → 0`, clamp to `[0, 64]`. The composite also clamps the scene sample. |
 | B6 | **`uTime` loses float32 precision.** At 86 400 s, float32 resolution is about 7.8 ms, roughly half a frame, so animation jitters. | 🟡 | `uTime` counts **visible** seconds. It wraps to 0 **only at an invisibility boundary** once ≥ 3600 s, so the user never sees the jump. Hard wrap at 14 400 s as a backstop. |
 | B7 | **Thermal is a blind spot.** A black-hole raymarch running Ultra at 60 FPS on a home screen will throttle the SoC. Only battery is covered. | 🟠 | `PowerGovernor` also watches `PowerManager` thermal status. `MODERATE` drops one tier below the user tier. `SEVERE` or higher forces Battery. |
-| B8 | **"Ultra = 100%" on 1440p panels** means 4.5 MP of raymarching at 60 FPS, which no phone sustains. | 🟡 | The scene buffer's **short edge is capped at 1440 px** on every tier. Composite always runs at native resolution. |
+| B8 | **"Ultra = 100%" on 1440p panels** means 4.5 MP of raymarching at 60 FPS, which no phone sustains. | 🟡 | The scene buffer's **short edge is capped at 1440 px** on every tier. Composite always renders at native resolution. |
 | B9 | **Tile-based GPU bandwidth (Mali/Adreno/Xclipse).** | 🟡 | No depth/stencil, no MSAA, fullscreen **triangle** (no VBO). `glInvalidateFramebuffer` on every FBO that is fully overwritten. No `glReadPixels` or `glFinish` on the frame path. |
 | B10 | **Memory while invisible.** An RGBA16F scene buffer is 8 B/px. With bloom chain and textures, several engines (A3) add up to 100+ MB. | 🟡 | Keep the EGL context and programs while invisible so unlock can draw instantly. **Free FBOs on `onTrimMemory(≥ TRIM_MEMORY_BACKGROUND)`** and reallocate lazily. |
 
@@ -107,7 +107,7 @@ Severity: 🔴 **Critical** (ships broken or bricks the wallpaper) · 🟠 **Hig
 | F1 | **"Engine injects uniforms" makes `scene.frag` invalid as a standalone file** (it won't pass `glslangValidator` or an AI linter), and it shifts compiler line numbers. | 🟠 | **The author declares, the engine verifies** *(Locked Decision #3)*. `scene.frag` is a complete, valid GLSL ES 3.00 file. After linking, the engine **reflects** the active uniforms and rejects wrong types or undeclared names. Line numbers in compiler logs then point at the author's file. |
 | F2 | **A required `preview.webp` can't be met by AI generators**, which output text, not images. | 🟠 | `preview.webp` is **optional** *(Locked Decision #3)*. If it's missing, the trial render produces one (§2.5). |
 | F3 | **Textures make AI packages impossible.** | 🟡 | Textures are optional. The creator guide (docs only) recommends procedural noise for AI-made packages. |
-| F4 | **Color spaces are undefined** for `color` params and textures. Without that, the same package looks different from one implementation to the next. | 🟠 | `color` params are written as sRGB hex and **uploaded as linear `vec3`**. Each texture declares `colorSpace: srgb \| linear`. `srgb` textures are uploaded as `GL_SRGB8_ALPHA8` so the hardware linearizes them. |
+| F4 | **Color spaces are undefined** for `color` params and textures. Without that, the same package looks different from one implementation to the next. | 🟠 | `color` params are written as sRGB hex and **uploaded as linear `vec3`**. Each texture declares `colorSpace: srgb \| linear`, decoded unpremultiplied and uploaded via explicit `GLES30.glTexImage2D` sized formats (`GL_SRGB8_ALPHA8` for `srgb`, `GL_RGBA8` for `linear`; never `GLUtils.texImage2D`) (§3.5). |
 | F5 | **The manifest has no versioning and isn't strict.** A typo such as `"defualt"` fails silently, and AI output drifts. | 🟠 | `"schema": 1`. **Unknown keys are rejected** within a schema version *(Locked Decision #3)*. A newer `schema` → "Requires a newer Vitro". |
 | F6 | **The preset schema** (`uniformOverrides` only) leaves out post settings, and storing enums by index breaks when options are reordered. | 🟡 | Presets also store `post`. Enum values are stored by **label**. Unknown keys are dropped and out-of-range values are clamped when values are resolved (§2.7). |
 | F7 | **Black Hole (`EVENT HORIZON`) porting constraints.** No multi-pass, no history buffer, no cubemaps. | 🟡 | **Confirmed single-pass, no frame history, 2D equirectangular skybox** *(Locked Decision #4)*. Contract stays strictly `sampler2D`. The creator guide (`docs/VTR_SPEC.md` & `CREATOR_PROMPT.md`) notes the equirectangular `atan` seam with mipmaps (use `textureGrad`/`textureLod`). |
@@ -199,7 +199,7 @@ Vitro/
 | `gl` | `EglCore`, `GlCaps`, `ShaderProgram` (+ reflection), `SceneProgram`, `TextureLoader`, `HdrTargets`, `BloomPass`, `CompositePass`, `SafePass`, `Renderer` (one frame, no threading), `RenderThread` (EGL lifecycle + pacing + messages), `TierProfile`, `FrameWatchdog` | `core`, `pkg.model` |
 | `signals` | `LockSignal` (**pure** state machine), `MotionFilter` (**pure** quaternion math) + `MotionSource` (SensorManager), `ScrollSmoother` (**pure**), `PowerGovernor` (**pure** decision) + `PowerSource`, `UniformInputs` (immutable snapshot) | `core` |
 | `wallpaper` | `VitroWallpaperService`, `VitroEngine`, `SystemSignals` (receivers, service-scoped), `CrashSentinel` | everything except `ui` |
-| `ui` | `MainActivity` (also handles import intents), `theme/`, `nav/`, `library/`, `studio/` (incl. `PreviewSurface`, `controls/`), `settings/`, `common/` (dialogs, empty state) | everything except `wallpaper` |
+| `ui` | `MainActivity` (`launchMode="singleTop"`, handles import intents in both `onCreate` and `onNewIntent`), `theme/`, `nav/`, `library/`, `studio/` (incl. `StudioViewModel`-owned `RenderThread`, `PreviewSurface`, `controls/`), `settings/`, `common/` (dialogs, empty state) | everything except `wallpaper` |
 
 **Hard rules:** `gl`, `pkg`, `signals` and `data` never import `androidx.compose.*`. `wallpaper` never imports `ui`. DI is a hand-written `AppGraph` created lazily in `VitroApp`: **no Hilt/Koin**. Pure classes take a `Clock`, so their tests are deterministic.
 
@@ -329,7 +329,7 @@ void main() { /* ... */ }
 | `manifest.json` | ≤ 64 KB, UTF-8 | E203 |
 | Texture dimension | ≤ 4096 and ≤ device `GL_MAX_TEXTURE_SIZE`, checked from bounds before full decode | E601 |
 | Total decoded texture memory (with mips, ×4/3) | ≤ 96 MB | E602 |
-| Texture formats | PNG, WebP; 8-bit/channel (decoded to `ARGB_8888`) | E603 |
+| Texture formats | PNG, WebP; 8-bit/channel (decoded to `ARGB_8888`, `inScaled = false`, `inPremultiplied = false`; `linear` textures decoded with `inPreferredColorSpace = null` so RGB is untouched when alpha < 255; uploaded via `ByteBuffer` + `GLES30.glTexImage2D` — never `GLUtils.texImage2D`) | E603 |
 
 ### 2.5 Import pipeline (atomic)
 
@@ -341,7 +341,7 @@ flowchart TD
   M --> R[ShaderSourceRules]
   R --> G["GlValidator on dedicated GL thread (pbuffer ctx) + validator sentinel"]
   G --> T[Texture bounds + decode budget]
-  T --> TR["Trial render: 64² warm-up → Battery-tier size, 12 frames, median ms; writes preview.webp if absent"]
+  T --> TR["Trial render: 64² warm-up → fixed 360×640 (short edge ≤ 512 px), 12 frames, median ms; flips glReadPixels vertically → preview.webp if absent"]
   TR --> X{same id installed?}
   X -- no --> I["rename .staging/uuid → packages/id"]
   X -- yes --> D[User confirms Replace] --> I2["rename packages/id → .trash/id-ts; rename staging → packages/id; delete trash"]
@@ -350,7 +350,7 @@ flowchart TD
 
 - **Every step is idempotent and cleans up.** On default UI process startup only (never in `:wallpaper`), `PackageStore.startupCleanup()` deletes leftover `.staging/*` and `.trash/*`.
 - **Validator sentinel:** `state/validating.json = {id, file hash}` is written before `GlValidator` runs and deleted after it. If it's still there at the next UI app start, the previous attempt **crashed the process** (driver). Reject that archive hash with E701 "Crashed the GPU driver on this device".
-- **Trial render outcome:** median > 100 ms at Battery size → **W711** warning ("Very heavy on this device; expect < 10 FPS"). A single frame > 1000 ms → **E712** reject (risk of GPU watchdog). If `preview.webp` is absent, encode the post-processed trial frame to `preview.webp` inside `.staging/uuid/` before the atomic install rename.
+- **Trial render & `preview.webp` capture:** runs at a fixed **360 × 640** portrait resolution (short edge ≤ 512 px) regardless of screen size, keeping tablet thumbnails compact and timing consistent across devices. `TrialBudget` thresholds are **injectable** (hardware defaults: median > 100 ms → **W711** warning "Very heavy on this device; expect < 10 FPS"; single frame > 1000 ms → **E712** reject). When `GlCaps.isSoftwareRenderer` matches `SwiftShader`, `Android Emulator`, or `llvmpipe`, the single-frame ceiling is automatically relaxed (e.g., 5000 ms) so instrumented CI tests don't flake while still allowing tests to inject a strict budget for `E712`. If `preview.webp` is absent, read back the post-processed composite frame via `glReadPixels`, **flip rows vertically** (OpenGL bottom-left origin → Bitmap top-left origin), and encode `preview.webp` inside `.staging/uuid/` before the atomic install rename.
 - **Readers vs. replace:** the wallpaper process resolves `packages/<id>` once per load. If a file read fails (caught between the two renames), it retries once after 200 ms. Open file descriptors stay valid across rename and unlink. After replacing the currently active package, the UI bumps `active.json` revision and sends `ACTION_RELOAD_CONFIG`.
 - **Multi-select:** imports run **one after another** in a queue, with one summary sheet at the end (✓ / ⚠ / ✗ per file).
 
@@ -416,40 +416,51 @@ class RenderThread(name: String, private val caps: GlCapsProvider) {
 }
 ```
 
+- **Surface detach preserves GL state:** `detachSurfaceBlocking()` binds `EglCore`'s persistent **1×1 pbuffer surface** (legal on 100% of EGL 1.4 drivers without requiring `EGL_KHR_surfaceless_context`) and destroys **only the window `EGLSurface`**. The `EGLContext`, compiled shader programs, and uploaded textures stay intact across rotation/fold and surface recreation; only `release()` tears down the `EGLContext` and thread.
+
 ### 3.2 EGL setup
 
 - `EGL14`, config: `RENDERABLE_TYPE = EGL_OPENGL_ES3_BIT_KHR`, RGBA 8/8/8/8, depth 0, stencil 0, samples 0, `SURFACE_TYPE = WINDOW | PBUFFER`. Context `EGL_CONTEXT_CLIENT_VERSION = 3`.
 - Wallpaper surface: `surfaceHolder.setFormat(PixelFormat.RGBX_8888)` (opaque, so the compositor skips blending). `eglSwapInterval(1)`.
-- `GlCaps` (queried once per context): `GL_VERSION`, renderer string, `MAX_TEXTURE_SIZE`, extensions → **HDR format** (§3.3).
+- `GlCaps` (queried once per context): `GL_VERSION`, renderer string, `isSoftwareRenderer` (`SwiftShader`/`Android Emulator`/`llvmpipe`), `MAX_TEXTURE_SIZE`, extensions → **HDR format** (§3.3).
 
 ### 3.3 HDR target format ladder
 
-| Priority | Format | Condition |
+| Priority | Format | Extension requirement |
 |---|---|---|
-| 1 | `RGBA16F` | ES ≥ 3.2, **or** `EXT_color_buffer_half_float`, **or** `EXT_color_buffer_float` |
-| 2 | `R11F_G11F_B10F` | ES ≥ 3.2 or `EXT_color_buffer_float` (cheaper, used if 1 fails the completeness check) |
+| 1 | `RGBA16F` | `GL_EXT_color_buffer_float` **or** `GL_EXT_color_buffer_half_float` |
+| 2 | `R11F_G11F_B10F` | `GL_EXT_color_buffer_float` (cheaper bandwidth; used if 1 fails completeness) |
 | 3 | `RGBA8` "LDR fallback" | always. The scene is clipped at 1.0; bloom threshold is scaled by 0.8; shown in diagnostics |
 
-Each candidate is checked with `glCheckFramebufferStatus`. Half-float **filtering** is core in ES 3.0, so bilinear bloom sampling is always available.
+Color-renderability of `RGBA16F` and `R11F_G11F_B10F` is **not** guaranteed by core OpenGL ES 3.2 alone (Table 8.10); `EXT_color_buffer_float` (or `EXT_color_buffer_half_float` for `RGBA16F`) is still required even on ES 3.2. Every candidate is verified via **`glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE`** as the authoritative source of truth. Half-float **filtering** is core in ES 3.0, so bilinear bloom sampling is always available.
 
 ### 3.4 Performance tiers (exact values)
 
-| Tier | Scene scale (per axis) | FPS cap | Bloom start mip | Bloom levels | Passes (down+up) | `uQuality` |
+| Tier | Scene scale (per axis) | FPS cap | Bloom start mip | Bloom levels (`N`) | Passes (`N` down + `N−1` up) | `uQuality` |
 |---|---|---|---|---|---|---|
-| **Battery** | 0.55 | 30 | ¼ | 4 (¼ … 1/32) | 8 | 0 |
-| **Balanced** | 0.75 | 60 | ½ | 5 (½ … 1/32) | 10 | 1 |
-| **Ultra** | 1.00 | 60 | ½ | 6 (½ … 1/64) | 12 | 2 |
+| **Battery** | 0.55 | 30 | ½ | 3 (½ … 1/8) | 5 (3 + 2) | 0 |
+| **Balanced** | 0.75 | 60 | ½ | 5 (½ … 1/32) | 9 (5 + 4) | 1 |
+| **Ultra** | 1.00 | 60 | ½ | 6 (½ … 1/64) | 11 (6 + 5) | 2 |
 
+- All tiers start bloom at **½-res** so Battery avoids direct `1× → ¼×` starfield/photon-ring firefly aliasing and shares the exact same prefilter pass as Balanced/Ultra while saving FBO pass switches (5 passes total).
 - Short edge of the scene buffer ≤ 1440 px (B8). Composite always renders at native surface size.
 - Effective FPS = largest `displayHz / n ≤ cap` (B3). `displayHz` is measured from the Choreographer vsync period (median of 30) and recomputed when it changes (LTPO panels).
 - **Effective tier** = `min(userTier, governorCap)` (§4.3). A tier change reallocates FBOs on the render thread. **No recompile and no context change.**
 
-### 3.5 Per-frame pass list
+### 3.5 Per-frame pass list & texture upload contract
 
+**`TextureLoader` rules:**
+- **Never use `GLUtils.texImage2D`** (the 4-arg overload uploads unsized `GL_RGBA`, and `checkInternalFormat()` rejects `GL_RGBA8`).
+- Decode with `BitmapFactory.Options`: `inScaled = false`, `inPremultiplied = false`, `inPreferredConfig = Bitmap.Config.ARGB_8888`.
+  - `colorSpace: "linear"` (noise/LUT/data maps): `inPreferredColorSpace = null` (zero color-space conversion; RGB channels stay bit-exact even when alpha < 255).
+  - `colorSpace: "srgb"`: `inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)`.
+- Extract pixels via `Bitmap.copyPixelsToBuffer(directByteBuffer)` and upload with **`GLES30.glTexImage2D`** using explicit sized internal formats: **`GL_SRGB8_ALPHA8`** for `srgb`, **`GL_RGBA8`** for `linear` (`format = GL_RGBA`, `type = GL_UNSIGNED_BYTE`). Call `glGenerateMipmap(GL_TEXTURE_2D)` when `mipmaps = true`.
+
+**Per-frame passes:**
 1. **Scene** → HDR target at the scaled size. Bind the program, set engine uniforms (from `UniformInputs` + clock), params (`ResolvedValues`, pre-converted to linear), textures on units `0..n-1`. Draw the fullscreen triangle.
-2. **Bloom prefilter + downsample 0** (skipped entirely if `bloom.enabled == false` or `intensity == 0`): sanitize NaN/Inf, clamp ≤ 64, soft-knee threshold, 13-tap Dual-Kawase down.
+2. **Bloom prefilter + downsample 0** (`1× → ½×`, skipped entirely if `bloom.enabled == false` or `intensity == 0`): sanitize NaN/Inf, clamp ≤ 64, soft-knee threshold, 13-tap Dual-Kawase down.
 3. **Downsample `1..N-1`** (Dual-Kawase 5-tap down).
-4. **Upsample `N-1..0`** (Dual-Kawase 8-tap up, blended with the level above by `radius`).
+4. **Upsample `N-1..1 → N-2..0`** (`N - 1` passes; Dual-Kawase 8-tap up, blended with the level above by `radius`).
 5. **Composite** → default framebuffer at native size: `c = exposure × (scene + bloom × intensity)` → `aces` \| `filmic` → linear→sRGB encode → **±0.5/255 interleaved-gradient-noise dither** → write.
 6. `glInvalidateFramebuffer` on the intermediate attachments after they're used → `eglSwapBuffers`.
 
@@ -532,7 +543,7 @@ The governor's reason ("Auto: battery 18%", "Thermal") shows in Studio diagnosti
 ## 5. Studio preview vs. system wallpaper sync
 
 ### 5.1 Principles
-1. **Studio never streams to the wallpaper.** It owns a private `RenderThread` on an `AndroidExternalSurface` (SurfaceView-backed). Edits update an in-memory `StudioState`, which is sent conflated to `RenderThread.applyConfig`. Nothing is written to disk while sliders move.
+1. **Studio never streams to the wallpaper.** `StudioViewModel` (not Compose `remember`) owns the private Studio `RenderThread` and releases it in `onCleared()`; `PreviewSurface` (`AndroidExternalSurface`, SurfaceView-backed) simply attaches, resizes, and detaches its `Surface` so rotation/fold preserves the `EGLContext`, program, and textures. Edits update an in-memory `StudioState`, which is sent conflated to `RenderThread.applyConfig`. Nothing is written to disk while sliders move.
 2. **Atomic JSON files + explicit reload signal — zero `SharedPreferences`.** Every config file is written via `AtomicFile` (`<name>.tmp` in the same directory → `FileOutputStream.fd.sync()` → atomic `rename`), carries a monotonically increasing `revision`, and is immediately followed by an explicit package-scoped internal broadcast.
 3. The wallpaper process **reconciles in place** on reload. It is never torn down or restarted.
 
@@ -633,7 +644,7 @@ Overlay rendered by Compose (not GL), sampled from `RenderThread.stats` at 2 Hz:
 - **Exactly 3 screens:** `Library` (start), `Studio` (detail of a package or preset), `Settings`. Dialogs and sheets (import summary, error, replace confirm, color picker, preset name) are **not** screens.
 - **Dark Obsidian Glass, dark-only.** Canvas `#09090B`. Chrome is monochrome (neutral greys, hairline 1 dp borders at low alpha, translucent tinted surfaces). **The shader is the only source of color.** One semantic error color. No dynamic color (Material You off for the app UI).
 - **Edge-to-edge**, predictive back supported, system bars transparent.
-- **Adaptive:** decide with `currentWindowAdaptiveInfo()`. Compact width → full-bleed preview with a collapsible bottom sheet of controls. Medium/expanded width or landscape → preview + side controls pane. Must hold up across fold/unfold and rotation **without restarting the preview renderer** (the surface resizes, the `RenderThread` stays).
+- **Adaptive:** decide with `currentWindowAdaptiveInfo()`. Compact width → full-bleed preview with a collapsible bottom sheet of controls. Medium/expanded width or landscape → preview + side controls pane. Must hold up across fold/unfold and rotation **without restarting or recompiling the preview renderer** (`StudioViewModel` owns the `RenderThread` and releases it in `onCleared()`; `detachSurfaceBlocking()` destroys only the window `EGLSurface` and keeps `EGLContext`/program/textures alive).
 - **Dynamic controls from `manifest.json`:**
   `float` → slider with numeric readout (respects `step`). `color` → swatch opening an HSV picker sheet with hex input. `bool` → switch. `enum` → segmented control (≤ 4 options) or menu (> 4). Grouped by `group`, in manifest order. Each control has reset-to-default, plus a "Reset all". An automatic **Engine** group at the end: Exposure, Bloom intensity, Bloom threshold. Built-in manifest presets show as chips. Accessibility labels come from `label`.
 - **Empty state:** zero packages → one calm explanation of what a `.vtr` is + a primary **Import** action. Studio and "Set as Wallpaper" can't be reached until a package exists.
@@ -668,7 +679,7 @@ flowchart LR
 - **Surgical template update:** preserve `.agent/skills/*`, `DESIGN_SPEC.md`, and all existing rules in `GEMINI.md` untouched. Fill in **only** the 3 `[TBD]` placeholders under `## Project Context (Fill per project)` in `GEMINI.md` (Stack, Run/Verify Command, Out of Scope).
 - Standard Android `.gitignore` (`.gradle/`, `build/`, `local.properties`, `.idea/`, `*.jks`, `*.keystore`, etc.).
 - `settings.gradle.kts`, root `build.gradle.kts`, `gradle/libs.versions.toml`, Gradle wrapper (`gradlew`, `gradle/wrapper/*`), `app/build.gradle.kts` (`namespace = "com.izakfoster.vitro"`, `applicationId = "com.izakfoster.vitro"`, `minSdk = 30`, `targetSdk = 36`, `compileSdk = 36`, JVM toolchain 21).
-- `app/src/main/AndroidManifest.xml`: `<uses-feature android:glEsVersion="0x00030000" android:required="true" />`, `VitroApp` (minimal/lazy), and `MainActivity` only (the `:wallpaper` service comes in S3).
+- `app/src/main/AndroidManifest.xml`: `<uses-feature android:glEsVersion="0x00030000" android:required="true" />`, `VitroApp` (minimal/lazy), and `MainActivity` (`android:launchMode="singleTop"`) only (the `:wallpaper` service comes in S3).
 - `ui/theme/ObsidianTheme.kt` (minimal color/type/shape tokens) and `MainActivity` showing an empty Library placeholder, edge-to-edge.
 - `.github/workflows/ci.yml`: `actions/checkout`, `actions/setup-java` (Temurin 21), `gradle/actions/setup-gradle`, then `./gradlew assembleDebug testDebugUnitTest lintDebug`, and upload the debug APK artifact. A separate **`instrumented`** job using `reactivecircus/android-emulator-runner` (API 34, x86_64, `-gpu swiftshader_indirect`) runs `connectedDebugAndroidTest` (at S0: one smoke test).
 - `docs/DEPENDENCIES.md`: every pinned version, the date checked, and the source (release notes URL).
@@ -700,19 +711,20 @@ flowchart LR
 
 **Goal:** `RenderThread` + `Renderer` render an arbitrary `#version 300 es` scene through the HDR → bloom → tonemap pipeline at the tier-correct scale and pace, with context-loss recovery.
 
-**Scope / files:** `gl/EglCore.kt`, `GlCaps.kt`, `ShaderProgram.kt` (compile/link/log/**reflection** API: `activeUniforms(): List<UniformInfo(name, glType, location)>`), `SceneProgram.kt`, `TextureLoader.kt`, `HdrTargets.kt` (format ladder §3.3), `BloomPass.kt`, `CompositePass.kt`, `SafePass.kt`, `Renderer.kt`, `RenderThread.kt` (API exactly as §3.1), `TierProfile.kt` (table §3.4), `FrameWatchdog.kt`; `signals/UniformInputs.kt` (data class only); `core/Clock.kt`. Debug-only `app/src/debug/java/com/izakfoster/vitro/GlHarnessActivity.kt` hosting a `SurfaceView` with a hard-coded **debug-source-set** test shader and tier buttons.
+**Scope / files:** `gl/EglCore.kt` (persistent 1×1 pbuffer + window surface swap), `GlCaps.kt`, `ShaderProgram.kt` (compile/link/log/**reflection** API: `activeUniforms(): List<UniformInfo(name, glType, location)>`), `SceneProgram.kt`, `TextureLoader.kt` (unpremultiplied decode + `ByteBuffer` + `GLES30.glTexImage2D` sized formats, never `GLUtils.texImage2D`), `HdrTargets.kt` (format ladder §3.3), `BloomPass.kt`, `CompositePass.kt`, `SafePass.kt`, `Renderer.kt`, `RenderThread.kt` (API exactly as §3.1), `TierProfile.kt` (table §3.4), `FrameWatchdog.kt`; `signals/UniformInputs.kt` (data class only); `core/Clock.kt`. Debug-only `app/src/debug/java/com/izakfoster/vitro/GlHarnessActivity.kt` hosting a `SurfaceView` with a hard-coded **debug-source-set** test shader and tier buttons.
 `LoadedPackage` (in `pkg/model`) = `{ id, fragSource, textures: List<TextureSpec + absolutePath>, post }`, built by hand in S1 tests.
 
 **Out of scope:** ZIP, manifest parsing, the wallpaper service, sensors, Compose UI.
 
 **Verification gate**
-- JVM tests: `TierProfile` values, the divisor-pacing function `effectiveFps(displayHz, cap)` (60/90/120/144 Hz cases from §3.4), bloom level sizes per tier.
+- JVM tests: `TierProfile` values (`5 / 9 / 11` bloom passes), the divisor-pacing function `effectiveFps(displayHz, cap)` (60/90/120/144 Hz cases from §3.4), bloom level sizes per tier.
 - Instrumented tests (emulator, pbuffer):
   1. A constant `fragColor = vec4(0.18)` shader with bloom off → `glReadPixels` of the composite equals `srgb(aces(0.18 × exposure))` ± 2/255.
   2. A NaN-emitting shader with bloom on → no pixel more than 8 px from the NaN region is black (proves sanitization).
   3. `HdrTargets` picks `RGBA16F` on the emulator and the forced-LDR path still renders.
-  4. Simulated context loss (`release` + re-`attach`) rebuilds and renders the same pixel.
-  5. `detachSurfaceBlocking` returns within 1 s while frames are being submitted.
+  4. `TextureLoader` uploads a `linear` RGBA texture with `A = 0` and non-zero RGB and verifies shader readback preserves exact RGB (unpremultiplied), and an `srgb` texture linearizes in hardware (`GL_SRGB8_ALPHA8`).
+  5. Simulated context loss (`release` + re-`attach`) rebuilds and renders the same pixel; `detachSurfaceBlocking` + re-`attachSurface` preserves the `EGLContext` and program without recompiling.
+  6. `detachSurfaceBlocking` returns within 1 s while frames are being submitted.
 - Manual on one physical device: the harness holds the target FPS for each tier, and a tier switch causes no GL errors (debug `glGetError` sweep) and no growth in `dumpsys meminfo` over 50 switches.
 
 ---
@@ -721,14 +733,14 @@ flowchart LR
 
 **Goal:** any `.vtr` either installs atomically into `filesDir/packages/<id>/` or fails with a precise `ImportError`.
 
-**Scope / files:** `pkg/model/*` (`kotlinx.serialization`, strict: `ignoreUnknownKeys = false`), `VtrArchiveReader.kt`, `ManifestValidator.kt`, `ShaderSourceRules.kt`, `GlslLogParser.kt`, `GlValidator.kt` (dedicated GL thread + pbuffer, compile/link/reflect §2.3, trial render + auto-generated `preview.webp` §2.5), `PackageStore.kt` (install/replace/list/delete/export-rezip, UI-process-only startup cleanup), `PackageImporter.kt` (pipeline + validator sentinel), `ImportError.kt`; `core/AtomicFile.kt`, `core/VitroPaths.kt`; `data/ValueResolver.kt`. `samples/hello-vitro/` (manifest + frag, used by tests and docs). Fixtures in `app/src/test/resources/vtr/` and `app/src/androidTest/assets/vtr/`, built from source dirs by a small test helper (no binary blobs except one PNG bomb):
+**Scope / files:** `pkg/model/*` (`kotlinx.serialization`, strict: `ignoreUnknownKeys = false`), `VtrArchiveReader.kt`, `ManifestValidator.kt`, `ShaderSourceRules.kt`, `GlslLogParser.kt`, `GlValidator.kt` (dedicated GL thread + pbuffer, compile/link/reflect §2.3, fixed `360×640` trial render with injectable/software-aware `TrialBudget`, vertically flipped `glReadPixels` → auto-generated `preview.webp` §2.5), `PackageStore.kt` (install/replace/list/delete/export-rezip, UI-process-only startup cleanup), `PackageImporter.kt` (pipeline + validator sentinel), `ImportError.kt`; `core/AtomicFile.kt`, `core/VitroPaths.kt`; `data/ValueResolver.kt`. `samples/hello-vitro/` (manifest + frag, used by tests and docs). Fixtures in `app/src/test/resources/vtr/` and `app/src/androidTest/assets/vtr/`, built from source dirs by a small test helper (no binary blobs except one PNG bomb):
 `valid_min`, `valid_full` (all param types + textures + presets), `bad_json`, `unknown_key`, `bad_id`, `default_out_of_range`, `enum_default_missing`, `preset_unknown_param`, `schema_2`, `no_version_line`, `has_extension`, `compile_error_line_12`, `undeclared_uniform`, `type_mismatch_color_as_float`, `unused_param` (warning), `zip_slip`, `abs_path`, `backslash_path`, `duplicate_entry`, `too_many_entries`, `zip_bomb_ratio`, `png_dimension_bomb`, `texture_over_budget`, `extra_file`, `macosx_junk` (passes).
 
 **Out of scope:** UI dialogs (S5), the wallpaper loading packages (S3).
 
 **Verification gate**
 - JVM: every fixture produces its **exact** code (table-driven test). `GlslLogParser` gets the right line from recorded Adreno, Mali, PowerVR and Mesa logs. `ValueResolver` cases (clamp, unknown key, enum by label, type mismatch).
-- Instrumented: `valid_full` installs, a second import with the same id asks to replace and swaps atomically (directory contents verified), `compile_error_line_12` reports `line == 12` with an excerpt, a missing `preview.webp` produces a non-blank auto-generated thumbnail, and a forced exception mid-pipeline leaves no `.staging`/`.trash` behind.
+- Instrumented: `valid_full` installs, a second import with the same id asks to replace and swaps atomically (directory contents verified), `compile_error_line_12` reports `line == 12` with an excerpt, a missing `preview.webp` produces a right-side-up `360×640` auto-generated thumbnail (verified via top-vs-bottom gradient shader), an injected low `TrialBudget` triggers `E712` deterministically, and a forced exception mid-pipeline leaves no `.staging`/`.trash` behind.
 - Validator sentinel: a test writes `validating.json`, then calls `PackageStore.startupCleanup()` → that hash is flagged E701.
 - **Port readiness note:** once the local web *EVENT HORIZON* prototype is ported to the locked single-pass + 2D equirectangular `.vtr` contract, validate it against this pipeline on Adreno and Mali hardware (tracked in Strike 7 release gate; does not block Strike 2 merge).
 
@@ -789,14 +801,14 @@ flowchart LR
 **Scope / files:**
 - Read `.agent/skills/frontend-design.md` and populate `DESIGN_SPEC.md` with Vitro's Dark Obsidian Glass tokens (high-level visual direction only — no rigid pixel micromanagement; ignore web-only skills).
 - `ui/nav/*` (3 destinations), `ui/library/LibraryScreen.kt` + `LibraryViewModel.kt` (packages grid, Saved Presets tab with orphan state, empty state, wallpaper-status banner), `ui/common/ImportSummarySheet.kt`, `ImportErrorDialog.kt` (excerpt + Copy report), `ReplaceConfirmDialog.kt`.
-- `MainActivity` import intents (`VIEW`/`SEND`/`SEND_MULTIPLE`, MIME set from E4, immediate staging copy, content sniffing), SAF `OpenMultipleDocuments("*/*")`, export via `CreateDocument`.
+- `MainActivity` (`android:launchMode="singleTop"`): handle `VIEW`/`SEND`/`SEND_MULTIPLE` `.vtr` intents in **both `onCreate` and `onNewIntent`** (consuming each intent once so rotation doesn't re-trigger import), MIME set from E4, immediate staging copy, content sniffing, SAF `OpenMultipleDocuments("*/*")`, export via `CreateDocument`.
 - `ui/settings/SettingsScreen.kt` + `SettingsViewModel.kt` (all §7 settings writing `settings.json` + broadcasting `ACTION_RELOAD_CONFIG`, storage list with sizes); `ui/theme/` finished (glass surface modifier: tint + hairline + grain); thumbnail LRU decoder (`ImageDecoder`).
 
 **Out of scope:** Studio (S6). Visual polish beyond the guardrails.
 
 **Verification gate**
 - Compose UI tests: empty state shows and Import is reachable. An import of `compile_error_line_12` shows a dialog containing "12" and the excerpt. Replacing a package shows the confirm dialog. Settings changes are written atomically to `settings.json` and emit `ACTION_RELOAD_CONFIG`.
-- Manual: "Open with" from Files, Chrome downloads, and one messenger share → all reach the importer. A non-`.vtr` file gets a friendly rejection. Screenshots of phone portrait, tablet landscape, and an unfolded foldable for each screen, reviewed against `DESIGN_SPEC.md` and the §7 anti-slop list.
+- Manual: "Open with" from Files, Chrome downloads, and one messenger share (both cold start and while Vitro is already open) → all reach the single `MainActivity` and importer without spawning a duplicate Activity. A non-`.vtr` file gets a friendly rejection. Screenshots of phone portrait, tablet landscape, and an unfolded foldable for each screen, reviewed against `DESIGN_SPEC.md` and the §7 anti-slop list.
 
 ---
 
@@ -804,7 +816,7 @@ flowchart LR
 
 **Goal:** a full-screen live preview with controls generated from the manifest. Save Preset and Set as Wallpaper are wired end to end.
 
-**Scope / files:** `ui/studio/StudioScreen.kt`, `StudioViewModel.kt` (`StudioState`, conflated → `RenderThread.applyConfig`), `PreviewSurface.kt` (`AndroidExternalSurface` → `RenderThread`, kept across configuration changes), `controls/ParamControls.kt` (float/color/bool/enum + Engine group + preset chips + reset), `controls/ColorPickerSheet.kt` (HSV + hex), `DiagnosticsOverlay.kt` (§6.4 + Simulate unlock), Set-as-Wallpaper flow (G4 detection → atomic write `active.json` + `ACTION_RELOAD_CONFIG` → picker intent only if Vitro isn't already active), Save Preset (name sheet → `PresetStore`), adaptive bottom-sheet vs. side-pane layouts.
+**Scope / files:** `ui/studio/StudioScreen.kt`, `StudioViewModel.kt` (owns Studio `RenderThread`, releases it in `onCleared()`, pushes conflated `StudioState` → `RenderThread.applyConfig`), `PreviewSurface.kt` (`AndroidExternalSurface` attaches/resizes/detaches `Surface` on ViewModel's `RenderThread`, preserving `EGLContext`/program/textures across configuration changes), `controls/ParamControls.kt` (float/color/bool/enum + Engine group + preset chips + reset), `controls/ColorPickerSheet.kt` (HSV + hex), `DiagnosticsOverlay.kt` (§6.4 + Simulate unlock), Set-as-Wallpaper flow (G4 detection → atomic write `active.json` + `ACTION_RELOAD_CONFIG` → picker intent only if Vitro isn't already active), Save Preset (name sheet → `PresetStore`), adaptive bottom-sheet vs. side-pane layouts.
 
 **Out of scope:** any new engine feature, touch interaction on the preview, scroll simulation.
 
