@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,8 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -41,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -63,9 +62,12 @@ import com.izakfoster.vitro.pkg.PackageStore
 import com.izakfoster.vitro.pkg.model.InstalledPackage
 import com.izakfoster.vitro.signals.PowerSource
 import com.izakfoster.vitro.ui.common.DeleteConfirmDialog
+import com.izakfoster.vitro.ui.common.VitroSlider
 import com.izakfoster.vitro.ui.theme.ObsidianMonoStyle
 import com.izakfoster.vitro.ui.theme.ObsidianTokens
 import com.izakfoster.vitro.ui.theme.VitroIcons
+import com.izakfoster.vitro.ui.theme.obsidianGlass
+import com.izakfoster.vitro.ui.theme.obsidianPill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -125,7 +127,9 @@ fun SettingsScreen(
     }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianTokens.Canvas),
         containerColor = ObsidianTokens.Canvas,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -139,8 +143,8 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 680.dp)
-                    .padding(start = (horizontalPadding - 8.dp).coerceAtLeast(8.dp), end = horizontalPadding)
+                    .widthIn(max = SETTINGS_MAX_WIDTH)
+                    .padding(start = (horizontalPadding - 4.dp).coerceAtLeast(12.dp), end = horizontalPadding)
                     .padding(top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -148,17 +152,30 @@ fun SettingsScreen(
                     onClick = onBack,
                     modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(
-                        imageVector = VitroIcons.ArrowBack,
-                        contentDescription = "Back",
-                        tint = ObsidianTokens.TextPrimary,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .obsidianGlass(
+                                shape = RoundedCornerShape(10.dp),
+                                containerColor = ObsidianTokens.SurfaceElevated,
+                                borderColor = ObsidianTokens.HairlineControl,
+                                grainAlpha = 0.02f,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = VitroIcons.ArrowBack,
+                            contentDescription = "Back",
+                            tint = ObsidianTokens.TextPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
                 Text(
                     text = stringResource(R.string.settings_title),
                     style = MaterialTheme.typography.headlineMedium,
                     color = ObsidianTokens.TextPrimary,
-                    modifier = Modifier.padding(start = 4.dp),
+                    modifier = Modifier.padding(start = 8.dp),
                 )
             }
 
@@ -172,136 +189,134 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 680.dp)
+                        .widthIn(max = SETTINGS_MAX_WIDTH)
                         .padding(horizontal = horizontalPadding)
-                        .padding(bottom = 32.dp),
+                        .padding(top = 6.dp, bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    SectionHeading("Performance")
-                    TierSelector(
-                        selectedTier = state.settings.tier,
-                        onSelectTier = viewModel::setTier,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = tierDescription(state.settings.tier),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ObsidianTokens.TextSecondary,
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    SwitchRow(
-                        title = "Auto battery saver",
-                        subtitle = "Drop to Battery tier at or below 20% charge or when power saver is enabled.",
-                        checked = state.settings.autoBattery,
-                        onCheckedChange = viewModel::setAutoBattery,
-                    )
-
-                    val governorReason = state.powerDecision.reason
-                    if (!governorReason.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Active limit: $governorReason (${tierLabel(state.powerDecision.effectiveTier)} tier)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ObsidianTokens.WarningText,
+                    SettingsSectionCard(title = "Performance") {
+                        TierSelector(
+                            selectedTier = state.settings.tier,
+                            onSelectTier = viewModel::setTier,
                         )
-                    }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 20.dp),
-                        color = ObsidianTokens.HairlineBorder,
-                    )
-
-                    SectionHeading("Motion and input")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Gyroscope sensitivity",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = ObsidianTokens.TextPrimary,
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%.2f", state.settings.gyroSensitivity),
-                            style = ObsidianMonoStyle,
+                            text = tierDescription(state.settings.tier),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             color = ObsidianTokens.TextSecondary,
                         )
-                    }
-                    Slider(
-                        value = state.settings.gyroSensitivity,
-                        onValueChange = { viewModel.setGyroSensitivity(it, immediate = false) },
-                        onValueChangeFinished = {
-                            viewModel.setGyroSensitivity(
-                                state.settings.gyroSensitivity,
-                                immediate = true,
+
+                        val governorReason = state.powerDecision.reason
+                        if (!governorReason.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Active limit: $governorReason (${tierLabel(state.powerDecision.effectiveTier)} tier)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianTokens.WarningText,
                             )
-                        },
-                        valueRange = SettingsViewModel.MIN_GYRO_SENSITIVITY..SettingsViewModel.MAX_GYRO_SENSITIVITY,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                        colors = SliderDefaults.colors(
-                            thumbColor = ObsidianTokens.TextPrimary,
-                            activeTrackColor = ObsidianTokens.TextPrimary,
-                            inactiveTrackColor = ObsidianTokens.SurfaceElevated,
-                        ),
-                    )
+                        }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-                    SwitchRow(
-                        title = "Launcher scroll",
-                        subtitle = "Pass home-screen page offsets into shaders that respond to horizontal scrolling.",
-                        checked = state.settings.launcherScroll,
-                        onCheckedChange = viewModel::setLauncherScroll,
-                    )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            color = ObsidianTokens.HairlineSubtle,
+                        )
 
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 20.dp),
-                        color = ObsidianTokens.HairlineBorder,
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SectionHeading("Storage")
-                        Text(
-                            text = SettingsViewModel.formatBytes(state.totalStorageBytes),
-                            style = ObsidianMonoStyle,
-                            color = ObsidianTokens.TextSecondary,
+                        SwitchRow(
+                            title = "Auto battery saver",
+                            subtitle = "Drop to Battery tier at or below 20% charge or when power saver is enabled.",
+                            checked = state.settings.autoBattery,
+                            onCheckedChange = viewModel::setAutoBattery,
                         )
                     }
 
-                    if (state.packages.isEmpty()) {
-                        Text(
-                            text = "No installed packages.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ObsidianTokens.TextSecondary,
+                    SettingsSectionCard(title = "Motion & input") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Gyroscope sensitivity",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ObsidianTokens.TextPrimary,
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.1f×", state.settings.gyroSensitivity),
+                                style = ObsidianMonoStyle,
+                                color = ObsidianTokens.TextSecondary,
+                            )
+                        }
+                        var latestGyroSensitivity by remember(state.settings.gyroSensitivity) {
+                            mutableFloatStateOf(state.settings.gyroSensitivity)
+                        }
+                        VitroSlider(
+                            value = state.settings.gyroSensitivity,
+                            onValueChange = {
+                                latestGyroSensitivity = it
+                                viewModel.setGyroSensitivity(it, immediate = false)
+                            },
+                            onValueChangeFinished = {
+                                viewModel.setGyroSensitivity(
+                                    latestGyroSensitivity,
+                                    immediate = true,
+                                )
+                            },
+                            valueRange = SettingsViewModel.MIN_GYRO_SENSITIVITY..SettingsViewModel.MAX_GYRO_SENSITIVITY,
+                            defaultValue = 1.0f,
+                            contentDescription = "Gyroscope sensitivity",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        HorizontalDivider(
                             modifier = Modifier.padding(vertical = 8.dp),
+                            color = ObsidianTokens.HairlineSubtle,
                         )
-                    } else {
-                        for (pkg in state.packages) {
-                            StoragePackageRow(
-                                pkg = pkg,
-                                isActive = state.activePackageId == pkg.id,
-                                onExport = {
-                                    pendingExportPackage = pkg
-                                    exportLauncher.launch("${pkg.id}.vtr")
-                                },
-                                onDelete = { viewModel.requestDeletePackage(pkg) },
+
+                        SwitchRow(
+                            title = "Launcher scroll",
+                            subtitle = "Pass home-screen page offsets into shaders that respond to horizontal scrolling.",
+                            checked = state.settings.launcherScroll,
+                            onCheckedChange = viewModel::setLauncherScroll,
+                        )
+                    }
+
+                    SettingsSectionCard(
+                        title = "Storage",
+                        trailingMeta = SettingsViewModel.formatBytes(state.totalStorageBytes),
+                    ) {
+                        if (state.packages.isEmpty()) {
+                            Text(
+                                text = "No installed packages.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianTokens.TextSecondary,
+                                modifier = Modifier.padding(vertical = 4.dp),
                             )
-                            HorizontalDivider(color = ObsidianTokens.HairlineBorder)
+                        } else {
+                            state.packages.forEachIndexed { index, pkg ->
+                                if (index > 0) {
+                                    HorizontalDivider(color = ObsidianTokens.HairlineSubtle)
+                                }
+                                StoragePackageRow(
+                                    pkg = pkg,
+                                    isActive = state.activePackageId == pkg.id,
+                                    onExport = {
+                                        pendingExportPackage = pkg
+                                        exportLauncher.launch("${pkg.id}.vtr")
+                                    },
+                                    onDelete = { viewModel.requestDeletePackage(pkg) },
+                                )
+                            }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
-                    SectionHeading("About")
-                    AboutRow("Version", "Vitro ${BuildConfig.VERSION_NAME}")
-                    AboutRow("GL renderer", state.glRenderer ?: "Unavailable until a shader runs")
-                    state.hdrFormat?.let { hdr ->
-                        AboutRow("HDR target", hdr)
+                    SettingsSectionCard(title = "About") {
+                        AboutRow("Version", "Vitro ${BuildConfig.VERSION_NAME}")
+                        HorizontalDivider(color = ObsidianTokens.HairlineSubtle)
+                        AboutRow("GL renderer", state.glRenderer ?: "Unavailable until a shader runs")
+                        state.hdrFormat?.let { hdr ->
+                            HorizontalDivider(color = ObsidianTokens.HairlineSubtle)
+                            AboutRow("HDR target", hdr)
+                        }
                     }
                 }
             }
@@ -319,13 +334,48 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SectionHeading(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleMedium,
-        color = ObsidianTokens.TextPrimary,
-        modifier = Modifier.padding(bottom = 10.dp),
-    )
+private fun SettingsSectionCard(
+    title: String,
+    trailingMeta: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = ObsidianTokens.TextSecondary,
+            )
+            if (trailingMeta != null) {
+                Text(
+                    text = trailingMeta,
+                    style = ObsidianMonoStyle,
+                    color = ObsidianTokens.TextSecondary,
+                )
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .obsidianGlass(
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = ObsidianTokens.Surface,
+                    borderColor = ObsidianTokens.HairlineSubtle,
+                    grainAlpha = 0.024f,
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -333,16 +383,16 @@ private fun TierSelector(
     selectedTier: TierProfile,
     onSelectTier: (TierProfile) -> Unit,
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val trackShape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(ObsidianTokens.Surface, shape)
-            .border(1.dp, ObsidianTokens.HairlineBorder, shape)
+            .clip(trackShape)
+            .background(ObsidianTokens.ControlTrack, trackShape)
+            .border(1.dp, ObsidianTokens.HairlineSubtle, trackShape)
             .selectableGroup()
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         for (tier in TierProfile.entries) {
             val selected = tier == selectedTier
@@ -350,10 +400,9 @@ private fun TierSelector(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (selected) ObsidianTokens.TextPrimary else Color.Transparent,
-                        RoundedCornerShape(8.dp),
+                    .obsidianPill(
+                        selected = selected,
+                        shape = RoundedCornerShape(8.dp),
                     )
                     .selectable(
                         selected = selected,
@@ -365,7 +414,7 @@ private fun TierSelector(
                 Text(
                     text = tierLabel(tier),
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) ObsidianTokens.Canvas else ObsidianTokens.TextSecondary,
+                    color = if (selected) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary,
                 )
             }
         }
@@ -391,7 +440,10 @@ private fun SwitchRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
@@ -407,11 +459,12 @@ private fun SwitchRow(
             checked = checked,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = ObsidianTokens.Canvas,
-                checkedTrackColor = ObsidianTokens.TextPrimary,
-                uncheckedThumbColor = ObsidianTokens.TextSecondary,
-                uncheckedTrackColor = ObsidianTokens.SurfaceElevated,
-                uncheckedBorderColor = ObsidianTokens.HairlineBorderStrong,
+                checkedThumbColor = ObsidianTokens.TextPrimary,
+                checkedTrackColor = ObsidianTokens.SurfaceSelected,
+                checkedBorderColor = ObsidianTokens.HairlineBorderStrong,
+                uncheckedThumbColor = ObsidianTokens.TextMuted,
+                uncheckedTrackColor = ObsidianTokens.ControlTrack,
+                uncheckedBorderColor = ObsidianTokens.HairlineSubtle,
             ),
         )
     }
@@ -428,10 +481,15 @@ private fun StoragePackageRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .padding(vertical = 8.dp),
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = if (isActive) "${pkg.manifest.name} (Active)" else pkg.manifest.name,
                 style = MaterialTheme.typography.titleSmall,
@@ -475,8 +533,9 @@ private fun AboutRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
@@ -488,6 +547,8 @@ private fun AboutRow(label: String, value: String) {
             text = value,
             style = ObsidianMonoStyle,
             color = ObsidianTokens.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -499,7 +560,9 @@ private fun tierLabel(tier: TierProfile): String = when (tier) {
 }
 
 private fun tierDescription(tier: TierProfile): String = when (tier) {
-    TierProfile.BATTERY -> "0.55x resolution scale, 30 FPS cap, 3 bloom levels."
-    TierProfile.BALANCED -> "0.75x resolution scale, 60 FPS cap, 5 bloom levels."
-    TierProfile.ULTRA -> "1.00x resolution scale, 60 FPS cap, 6 bloom levels."
+    TierProfile.BATTERY -> "0.55× resolution scale, 30 FPS cap, 3 bloom levels."
+    TierProfile.BALANCED -> "0.75× resolution scale, 60 FPS cap, 5 bloom levels."
+    TierProfile.ULTRA -> "1.00× resolution scale, 60 FPS cap, 6 bloom levels."
 }
+
+private val SETTINGS_MAX_WIDTH = 720.dp

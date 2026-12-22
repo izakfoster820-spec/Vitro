@@ -1,5 +1,6 @@
 package com.izakfoster.vitro.ui.studio.controls
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -22,8 +24,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -45,18 +45,22 @@ import com.izakfoster.vitro.data.ValueResolver
 import com.izakfoster.vitro.pkg.model.BuiltInPreset
 import com.izakfoster.vitro.pkg.model.Manifest
 import com.izakfoster.vitro.pkg.model.ParamSpec
+import com.izakfoster.vitro.ui.common.VitroSlider
+import com.izakfoster.vitro.ui.common.formatParamReadout
 import com.izakfoster.vitro.ui.studio.StudioState
 import com.izakfoster.vitro.ui.studio.StudioViewModel
 import com.izakfoster.vitro.ui.theme.ObsidianMonoStyle
 import com.izakfoster.vitro.ui.theme.ObsidianTokens
 import com.izakfoster.vitro.ui.theme.VitroIcons
+import com.izakfoster.vitro.ui.theme.obsidianGlass
+import com.izakfoster.vitro.ui.theme.obsidianPill
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
- * Dynamic manifest-driven controls grouped by `param.group` in manifest order,
- * built-in preset chips, per-control reset actions, and the automatic Engine group (§7).
+ * Dynamic manifest-driven controls grouped by `param.group` in manifest order inside obsidian
+ * glass section containers, built-in preset chips, per-control reset actions, and the automatic
+ * Engine group (§7).
  */
 @Composable
 fun ParamControls(
@@ -81,136 +85,171 @@ fun ParamControls(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (manifest.presets.isNotEmpty()) {
-            BuiltInPresetChips(
-                presets = manifest.presets,
-                selectedName = state.selectedBuiltInPresetName,
-                onSelect = onSelectBuiltInPreset,
-            )
-            HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineBorder)
+            ControlSectionCard(title = "Built-in presets") {
+                BuiltInPresetChips(
+                    presets = manifest.presets,
+                    selectedName = state.selectedBuiltInPresetName,
+                    onSelect = onSelectBuiltInPreset,
+                )
+            }
         }
 
-        grouped.entries.forEachIndexed { sectionIndex, (groupName, params) ->
-            if (sectionIndex > 0) {
-                HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineBorder)
-            }
+        grouped.entries.forEach { (groupName, params) ->
             val heading = when {
                 !groupName.isNullOrBlank() -> groupName
                 hasNamedGroups -> "General"
-                else -> null
+                else -> "Parameters"
             }
-            if (heading != null) {
-                Text(
-                    text = heading,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = ObsidianTokens.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            for (spec in params) {
-                when (spec) {
-                    is ParamSpec.FloatParam -> {
-                        val value = state.floatValue(spec)
-                        val defaultQuantized = StudioViewModel.quantizeFloat(
-                            spec.default,
-                            spec.min,
-                            spec.max,
-                            spec.step,
-                        )
-                        FloatParamRow(
-                            label = spec.label,
-                            value = value,
-                            min = spec.min,
-                            max = spec.max,
-                            step = spec.step,
-                            isModified = abs(value - defaultQuantized) > 1e-4f,
-                            sliderTag = "param_slider_${spec.id}",
-                            onValueChange = { onFloatChanged(spec.id, it) },
-                            onReset = { onResetParam(spec.id) },
+            ControlSectionCard(title = heading) {
+                params.forEachIndexed { index, spec ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = ObsidianTokens.HairlineSubtle,
+                            modifier = Modifier.padding(vertical = 8.dp),
                         )
                     }
-                    is ParamSpec.ColorParam -> {
-                        val hex = state.colorHex(spec)
-                        val defaultHex = spec.default.uppercase(Locale.ROOT)
-                        ColorParamRow(
-                            spec = spec,
-                            hex = hex,
-                            isModified = hex != defaultHex,
-                            onOpen = { onOpenColorPicker(spec) },
-                            onReset = { onResetParam(spec.id) },
-                        )
-                    }
-                    is ParamSpec.BoolParam -> {
-                        val checked = state.boolValue(spec)
-                        BoolParamRow(
-                            spec = spec,
-                            checked = checked,
-                            isModified = checked != spec.default,
-                            onCheckedChange = { onBoolChanged(spec.id, it) },
-                            onReset = { onResetParam(spec.id) },
-                        )
-                    }
-                    is ParamSpec.EnumParam -> {
-                        val selected = state.enumLabel(spec)
-                        EnumParamRow(
-                            spec = spec,
-                            selected = selected,
-                            isModified = selected != spec.default,
-                            onSelect = { onEnumChanged(spec.id, it) },
-                            onReset = { onResetParam(spec.id) },
-                        )
+                    when (spec) {
+                        is ParamSpec.FloatParam -> {
+                            val value = state.floatValue(spec)
+                            val defaultQuantized = StudioViewModel.quantizeFloat(
+                                spec.default,
+                                spec.min,
+                                spec.max,
+                                spec.step,
+                            )
+                            FloatParamRow(
+                                label = spec.label,
+                                value = value,
+                                defaultValue = defaultQuantized,
+                                min = spec.min,
+                                max = spec.max,
+                                step = spec.step,
+                                isModified = abs(value - defaultQuantized) > 1e-4f,
+                                sliderTag = "param_slider_${spec.id}",
+                                onValueChange = { onFloatChanged(spec.id, it) },
+                                onReset = { onResetParam(spec.id) },
+                            )
+                        }
+                        is ParamSpec.ColorParam -> {
+                            val hex = state.colorHex(spec)
+                            val defaultHex = spec.default.uppercase(Locale.ROOT)
+                            ColorParamRow(
+                                spec = spec,
+                                hex = hex,
+                                isModified = hex != defaultHex,
+                                onOpen = { onOpenColorPicker(spec) },
+                                onReset = { onResetParam(spec.id) },
+                            )
+                        }
+                        is ParamSpec.BoolParam -> {
+                            val checked = state.boolValue(spec)
+                            BoolParamRow(
+                                spec = spec,
+                                checked = checked,
+                                isModified = checked != spec.default,
+                                onCheckedChange = { onBoolChanged(spec.id, it) },
+                                onReset = { onResetParam(spec.id) },
+                            )
+                        }
+                        is ParamSpec.EnumParam -> {
+                            val selected = state.enumLabel(spec)
+                            EnumParamRow(
+                                spec = spec,
+                                selected = selected,
+                                isModified = selected != spec.default,
+                                onSelect = { onEnumChanged(spec.id, it) },
+                                onReset = { onResetParam(spec.id) },
+                            )
+                        }
                     }
                 }
             }
         }
 
-        if (manifest.params.isNotEmpty()) {
-            HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineBorder)
-        }
-
         // Automatic Engine group (§7)
+        ControlSectionCard(title = "Engine") {
+            FloatParamRow(
+                label = "Exposure",
+                value = state.exposure,
+                defaultValue = manifest.post.exposure,
+                min = ValueResolver.EXPOSURE_MIN,
+                max = ValueResolver.EXPOSURE_MAX,
+                step = StudioViewModel.ENGINE_EXPOSURE_STEP,
+                isModified = abs(state.exposure - manifest.post.exposure) > 1e-4f,
+                sliderTag = "engine_slider_exposure",
+                onValueChange = onExposureChanged,
+                onReset = onResetExposure,
+            )
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = ObsidianTokens.HairlineSubtle,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+            FloatParamRow(
+                label = "Bloom intensity",
+                value = state.bloomIntensity,
+                defaultValue = manifest.post.bloom.intensity,
+                min = ValueResolver.BLOOM_INTENSITY_MIN,
+                max = ValueResolver.BLOOM_INTENSITY_MAX,
+                step = StudioViewModel.ENGINE_BLOOM_INTENSITY_STEP,
+                isModified = abs(state.bloomIntensity - manifest.post.bloom.intensity) > 1e-4f,
+                sliderTag = "engine_slider_bloom_intensity",
+                onValueChange = onBloomIntensityChanged,
+                onReset = onResetBloomIntensity,
+            )
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = ObsidianTokens.HairlineSubtle,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+            FloatParamRow(
+                label = "Bloom threshold",
+                value = state.bloomThreshold,
+                defaultValue = manifest.post.bloom.threshold,
+                min = ValueResolver.BLOOM_THRESHOLD_MIN,
+                max = ValueResolver.BLOOM_THRESHOLD_MAX,
+                step = StudioViewModel.ENGINE_BLOOM_THRESHOLD_STEP,
+                isModified = abs(state.bloomThreshold - manifest.post.bloom.threshold) > 1e-4f,
+                sliderTag = "engine_slider_bloom_threshold",
+                onValueChange = onBloomThresholdChanged,
+                onReset = onResetBloomThreshold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ControlSectionCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Text(
-            text = "Engine",
-            style = MaterialTheme.typography.titleSmall,
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
             color = ObsidianTokens.TextSecondary,
-            modifier = Modifier.padding(top = 4.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp),
         )
-        FloatParamRow(
-            label = "Exposure",
-            value = state.exposure,
-            min = ValueResolver.EXPOSURE_MIN,
-            max = ValueResolver.EXPOSURE_MAX,
-            step = StudioViewModel.ENGINE_EXPOSURE_STEP,
-            isModified = abs(state.exposure - manifest.post.exposure) > 1e-4f,
-            sliderTag = "engine_slider_exposure",
-            onValueChange = onExposureChanged,
-            onReset = onResetExposure,
-        )
-        FloatParamRow(
-            label = "Bloom intensity",
-            value = state.bloomIntensity,
-            min = ValueResolver.BLOOM_INTENSITY_MIN,
-            max = ValueResolver.BLOOM_INTENSITY_MAX,
-            step = StudioViewModel.ENGINE_BLOOM_INTENSITY_STEP,
-            isModified = abs(state.bloomIntensity - manifest.post.bloom.intensity) > 1e-4f,
-            sliderTag = "engine_slider_bloom_intensity",
-            onValueChange = onBloomIntensityChanged,
-            onReset = onResetBloomIntensity,
-        )
-        FloatParamRow(
-            label = "Bloom threshold",
-            value = state.bloomThreshold,
-            min = ValueResolver.BLOOM_THRESHOLD_MIN,
-            max = ValueResolver.BLOOM_THRESHOLD_MAX,
-            step = StudioViewModel.ENGINE_BLOOM_THRESHOLD_STEP,
-            isModified = abs(state.bloomThreshold - manifest.post.bloom.threshold) > 1e-4f,
-            sliderTag = "engine_slider_bloom_threshold",
-            onValueChange = onBloomThresholdChanged,
-            onReset = onResetBloomThreshold,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .obsidianGlass(
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = ObsidianTokens.Surface,
+                    borderColor = ObsidianTokens.HairlineSubtle,
+                    grainAlpha = 0.024f,
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            content = content,
         )
     }
 }
@@ -221,48 +260,36 @@ private fun BuiltInPresetChips(
     selectedName: String?,
     onSelect: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "Built-in presets",
-            style = MaterialTheme.typography.titleSmall,
-            color = ObsidianTokens.TextSecondary,
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (preset in presets) {
-                val isSelected = preset.name == selectedName
-                val shape = RoundedCornerShape(10.dp)
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(shape)
-                        .background(
-                            if (isSelected) ObsidianTokens.TextPrimary else ObsidianTokens.SurfaceElevated,
-                            shape,
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = if (isSelected) ObsidianTokens.TextPrimary else ObsidianTokens.HairlineBorder,
-                            shape = shape,
-                        )
-                        .clickable(role = Role.Button) { onSelect(preset.name) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .testTag("builtin_preset_${preset.name}")
-                        .semantics { contentDescription = "Preset ${preset.name}" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = preset.name,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (isSelected) ObsidianTokens.Canvas else ObsidianTokens.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (preset in presets) {
+            val isSelected = preset.name == selectedName
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .obsidianPill(
+                        selected = isSelected,
+                        shape = RoundedCornerShape(10.dp),
+                        restingColor = ObsidianTokens.SurfaceElevated,
+                        restingBorderColor = ObsidianTokens.HairlineSubtle,
                     )
-                }
+                    .clickable(role = Role.Button) { onSelect(preset.name) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("builtin_preset_${preset.name}")
+                    .semantics { contentDescription = "Preset ${preset.name}" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = preset.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isSelected) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -272,6 +299,7 @@ private fun BuiltInPresetChips(
 private fun FloatParamRow(
     label: String,
     value: Float,
+    defaultValue: Float,
     min: Float,
     max: Float,
     step: Float?,
@@ -280,9 +308,7 @@ private fun FloatParamRow(
     onValueChange: (Float) -> Unit,
     onReset: () -> Unit,
 ) {
-    val decimals = StudioViewModel.decimalPlacesForStep(step)
-    val readout = String.format(Locale.US, "%.${decimals}f", value)
-    val discreteSteps = remember(min, max, step) { computeDiscreteSteps(min, max, step) }
+    val readout = formatParamReadout(value = value, min = min, max = max, step = step)
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -300,8 +326,8 @@ private fun FloatParamRow(
             Text(
                 text = readout,
                 style = ObsidianMonoStyle,
-                color = ObsidianTokens.TextSecondary,
-                modifier = Modifier.padding(end = 4.dp),
+                color = if (isModified) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary,
+                modifier = Modifier.padding(end = 2.dp),
             )
             ResetIconButton(
                 label = label,
@@ -309,23 +335,16 @@ private fun FloatParamRow(
                 onClick = onReset,
             )
         }
-        Slider(
+        VitroSlider(
             value = value.coerceIn(min, max),
             onValueChange = onValueChange,
             valueRange = min..max,
-            steps = discreteSteps,
-            colors = SliderDefaults.colors(
-                thumbColor = ObsidianTokens.TextPrimary,
-                activeTrackColor = ObsidianTokens.TextPrimary,
-                inactiveTrackColor = ObsidianTokens.HairlineBorderStrong,
-                activeTickColor = ObsidianTokens.Canvas,
-                inactiveTickColor = ObsidianTokens.TextMuted,
-            ),
+            step = step,
+            defaultValue = defaultValue,
+            contentDescription = label,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .testTag(sliderTag)
-                .semantics { contentDescription = label },
+                .testTag(sliderTag),
         )
     }
 }
@@ -361,7 +380,7 @@ private fun ColorParamRow(
                 .heightIn(min = 48.dp)
                 .clip(shape)
                 .background(ObsidianTokens.SurfaceElevated, shape)
-                .border(1.dp, ObsidianTokens.HairlineBorder, shape)
+                .border(1.dp, ObsidianTokens.HairlineControl, shape)
                 .clickable(role = Role.Button, onClick = onOpen)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
                 .testTag("param_color_${spec.id}")
@@ -417,12 +436,12 @@ private fun BoolParamRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = ObsidianTokens.Canvas,
-                checkedTrackColor = ObsidianTokens.TextPrimary,
-                checkedBorderColor = ObsidianTokens.TextPrimary,
-                uncheckedThumbColor = ObsidianTokens.TextSecondary,
-                uncheckedTrackColor = ObsidianTokens.SurfaceElevated,
-                uncheckedBorderColor = ObsidianTokens.HairlineBorderStrong,
+                checkedThumbColor = ObsidianTokens.TextPrimary,
+                checkedTrackColor = ObsidianTokens.SurfaceSelected,
+                checkedBorderColor = ObsidianTokens.HairlineBorderStrong,
+                uncheckedThumbColor = ObsidianTokens.TextMuted,
+                uncheckedTrackColor = ObsidianTokens.ControlTrack,
+                uncheckedBorderColor = ObsidianTokens.HairlineSubtle,
             ),
             modifier = Modifier
                 .testTag("param_bool_${spec.id}")
@@ -473,24 +492,22 @@ private fun EnumParamRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(trackShape)
-                    .background(ObsidianTokens.SurfaceElevated, trackShape)
-                    .border(1.dp, ObsidianTokens.HairlineBorder, trackShape)
+                    .background(ObsidianTokens.ControlTrack, trackShape)
+                    .border(1.dp, ObsidianTokens.HairlineSubtle, trackShape)
                     .padding(3.dp)
                     .testTag("param_enum_segmented_${spec.id}")
                     .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 for (option in spec.options) {
                     val isSelected = option == selected
-                    val segShape = RoundedCornerShape(8.dp)
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .clip(segShape)
-                            .background(
-                                if (isSelected) ObsidianTokens.TextPrimary else ObsidianTokens.SurfaceElevated,
-                                segShape,
+                            .obsidianPill(
+                                selected = isSelected,
+                                shape = RoundedCornerShape(8.dp),
                             )
                             .selectable(
                                 selected = isSelected,
@@ -504,7 +521,7 @@ private fun EnumParamRow(
                         Text(
                             text = option,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (isSelected) ObsidianTokens.Canvas else ObsidianTokens.TextPrimary,
+                            color = if (isSelected) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -521,7 +538,7 @@ private fun EnumParamRow(
                         .heightIn(min = 48.dp)
                         .clip(shape)
                         .background(ObsidianTokens.SurfaceElevated, shape)
-                        .border(1.dp, ObsidianTokens.HairlineBorder, shape)
+                        .border(1.dp, ObsidianTokens.HairlineControl, shape)
                         .clickable(role = Role.DropdownList) { expanded = true }
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                         .testTag("param_enum_menu_${spec.id}")
@@ -548,9 +565,9 @@ private fun EnumParamRow(
                 DropdownMenu(
                     expanded = expanded,
                     onDismissRequest = { expanded = false },
-                    modifier = Modifier
-                        .background(ObsidianTokens.Surface)
-                        .border(1.dp, ObsidianTokens.HairlineBorder, RoundedCornerShape(10.dp)),
+                    containerColor = ObsidianTokens.SurfaceElevated,
+                    border = BorderStroke(1.dp, ObsidianTokens.HairlineControl),
+                    shape = RoundedCornerShape(12.dp),
                 ) {
                     for (option in spec.options) {
                         val isSelected = option == selected
@@ -605,8 +622,8 @@ private fun ResetIconButton(
         Icon(
             imageVector = VitroIcons.Reset,
             contentDescription = "Reset $label",
-            tint = if (enabled) ObsidianTokens.TextSecondary else ObsidianTokens.TextMuted,
-            modifier = Modifier.size(18.dp),
+            tint = if (enabled) ObsidianTokens.TextPrimary else ObsidianTokens.TextMuted.copy(alpha = 0.30f),
+            modifier = Modifier.size(16.dp),
         )
     }
 }
@@ -618,12 +635,4 @@ private fun groupParamsInManifestOrder(params: List<ParamSpec>): Map<String?, Li
         map.getOrPut(key) { ArrayList() }.add(param)
     }
     return map
-}
-
-private fun computeDiscreteSteps(min: Float, max: Float, step: Float?): Int {
-    if (step == null || !step.isFinite() || step <= 0f || max <= min) return 0
-    val intervals = ((max - min) / step).roundToInt()
-    val reconstructed = min + intervals * step
-    if (abs(reconstructed - max) > step * 0.05f) return 0
-    return if (intervals in 2..20) intervals - 1 else 0
 }

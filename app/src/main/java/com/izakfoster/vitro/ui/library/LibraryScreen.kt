@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,11 +31,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,7 +52,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,7 +64,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -88,9 +94,12 @@ import com.izakfoster.vitro.ui.common.ImportSummarySheet
 import com.izakfoster.vitro.ui.common.ReplaceConfirmDialog
 import com.izakfoster.vitro.ui.common.ThumbnailCache
 import com.izakfoster.vitro.ui.common.WallpaperStatusDialog
+import com.izakfoster.vitro.ui.theme.ObsidianMonoStyle
+import com.izakfoster.vitro.ui.theme.ObsidianTabularLabelStyle
 import com.izakfoster.vitro.ui.theme.ObsidianTokens
 import com.izakfoster.vitro.ui.theme.VitroIcons
 import com.izakfoster.vitro.ui.theme.obsidianGlass
+import com.izakfoster.vitro.ui.theme.obsidianPill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -204,7 +213,9 @@ fun LibraryScreen(
     val launchImport = { importPicker.launch(arrayOf("*/*")) }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianTokens.Canvas),
         containerColor = ObsidianTokens.Canvas,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -357,7 +368,7 @@ private fun LibraryTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = horizontalPadding, end = (horizontalPadding - 8.dp).coerceAtLeast(8.dp))
+            .padding(start = horizontalPadding, end = (horizontalPadding - 4.dp).coerceAtLeast(12.dp))
             .padding(top = 12.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -378,8 +389,10 @@ private fun LibraryTopBar(
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = ObsidianTokens.TextPrimary,
-                    contentColor = ObsidianTokens.Canvas,
+                    containerColor = ObsidianTokens.PrimaryCta,
+                    contentColor = ObsidianTokens.OnPrimaryCta,
+                    disabledContainerColor = ObsidianTokens.SurfaceElevated,
+                    disabledContentColor = ObsidianTokens.TextMuted,
                 ),
             ) {
                 Icon(
@@ -390,18 +403,31 @@ private fun LibraryTopBar(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(text = "Import", style = MaterialTheme.typography.labelLarge)
             }
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(6.dp))
         }
 
         IconButton(
             onClick = onSettingsClick,
             modifier = Modifier.size(48.dp),
         ) {
-            Icon(
-                imageVector = VitroIcons.Settings,
-                contentDescription = stringResource(R.string.settings_title),
-                tint = ObsidianTokens.TextPrimary,
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .obsidianGlass(
+                        shape = RoundedCornerShape(10.dp),
+                        containerColor = ObsidianTokens.SurfaceElevated,
+                        borderColor = ObsidianTokens.HairlineControl,
+                        grainAlpha = 0.02f,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = VitroIcons.Settings,
+                    contentDescription = stringResource(R.string.settings_title),
+                    tint = ObsidianTokens.TextPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
@@ -424,7 +450,7 @@ private fun ImportProgressBar(
     ) {
         Text(
             text = "Importing ${progress.current} of ${progress.total}: ${progress.currentLabel}",
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = ObsidianTokens.TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -432,7 +458,7 @@ private fun ImportProgressBar(
         LinearProgressIndicator(
             progress = { fraction },
             modifier = Modifier.fillMaxWidth(),
-            color = ObsidianTokens.TextPrimary,
+            color = ObsidianTokens.SliderTrackActive,
             trackColor = ObsidianTokens.SurfaceElevated,
         )
     }
@@ -461,7 +487,7 @@ private fun WallpaperStatusBanner(
             .padding(horizontal = horizontalPadding, vertical = 6.dp)
             .obsidianGlass(
                 shape = RoundedCornerShape(14.dp),
-                containerColor = if (isError) ObsidianTokens.ErrorContainer else ObsidianTokens.GlassTint,
+                containerColor = if (isError) ObsidianTokens.ErrorContainer else ObsidianTokens.Surface,
                 borderColor = borderColor,
             )
             .clickable(onClick = onClick)
@@ -500,53 +526,71 @@ private fun EmptyLibraryContent(
     onImportClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = horizontalPadding),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = VitroIcons.ShaderMark,
-            contentDescription = null,
-            tint = ObsidianTokens.TextSecondary,
-            modifier = Modifier.size(36.dp),
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "No shader packages yet.",
-            style = MaterialTheme.typography.headlineSmall,
-            color = ObsidianTokens.TextPrimary,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.library_empty_message),
-            style = MaterialTheme.typography.bodyMedium,
-            color = ObsidianTokens.TextSecondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 12.dp),
-        )
-        Spacer(modifier = Modifier.height(24.dp))
-        Button(
-            onClick = onImportClick,
-            enabled = !isImporting,
-            modifier = Modifier.heightIn(min = 48.dp),
-            shape = RoundedCornerShape(10.dp),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = ObsidianTokens.TextPrimary,
-                contentColor = ObsidianTokens.Canvas,
-            ),
+        Column(
+            modifier = Modifier.widthIn(max = 360.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(
-                imageVector = VitroIcons.Add,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .obsidianGlass(
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = ObsidianTokens.Surface,
+                        borderColor = ObsidianTokens.HairlineControl,
+                        grainAlpha = 0.028f,
+                        specularHighlight = true,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = VitroIcons.ShaderMark,
+                    contentDescription = null,
+                    tint = ObsidianTokens.TextPrimary,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+            Text(
+                text = "No shader packages yet.",
+                style = MaterialTheme.typography.headlineSmall,
+                color = ObsidianTokens.TextPrimary,
+                textAlign = TextAlign.Center,
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(text = "Import", style = MaterialTheme.typography.labelLarge)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.library_empty_message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = ObsidianTokens.TextSecondary,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+            Button(
+                onClick = onImportClick,
+                enabled = !isImporting,
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ObsidianTokens.PrimaryCta,
+                    contentColor = ObsidianTokens.OnPrimaryCta,
+                    disabledContainerColor = ObsidianTokens.SurfaceElevated,
+                    disabledContentColor = ObsidianTokens.TextMuted,
+                ),
+            ) {
+                Icon(
+                    imageVector = VitroIcons.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = "Import", style = MaterialTheme.typography.labelLarge)
+            }
         }
     }
 }
@@ -559,52 +603,68 @@ private fun LibraryTabs(
     horizontalPadding: Dp,
     onSelectTab: (LibraryTab) -> Unit,
 ) {
-    Row(
+    val trackShape = RoundedCornerShape(12.dp)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = horizontalPadding, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
+            .padding(horizontal = horizontalPadding, vertical = 6.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        TabItem(
-            label = "Packages ($packageCount)",
-            selected = selectedTab == LibraryTab.PACKAGES,
-            onClick = { onSelectTab(LibraryTab.PACKAGES) },
-        )
-        TabItem(
-            label = "Saved presets ($presetCount)",
-            selected = selectedTab == LibraryTab.PRESETS,
-            onClick = { onSelectTab(LibraryTab.PRESETS) },
-        )
+        Row(
+            modifier = Modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .clip(trackShape)
+                .background(ObsidianTokens.ControlTrack, trackShape)
+                .border(1.dp, ObsidianTokens.HairlineSubtle, trackShape)
+                .padding(3.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            SegmentedTabPill(
+                label = "Packages ($packageCount)",
+                selected = selectedTab == LibraryTab.PACKAGES,
+                onClick = { onSelectTab(LibraryTab.PACKAGES) },
+                modifier = Modifier.weight(1f),
+            )
+            SegmentedTabPill(
+                label = "Saved presets ($presetCount)",
+                selected = selectedTab == LibraryTab.PRESETS,
+                onClick = { onSelectTab(LibraryTab.PRESETS) },
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
-    HorizontalDivider(
-        modifier = Modifier.padding(horizontal = horizontalPadding),
-        color = ObsidianTokens.HairlineBorder,
-    )
 }
 
 @Composable
-private fun TabItem(
+private fun SegmentedTabPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = Modifier
-            .clickable(role = Role.Tab, onClick = onClick)
-            .heightIn(min = 48.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .obsidianPill(
+                selected = selected,
+                shape = RoundedCornerShape(9.dp),
+            )
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.titleSmall,
+            style = ObsidianTabularLabelStyle,
             color = if (selected) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary,
-        )
-        Box(
-            modifier = Modifier
-                .width(if (selected) 36.dp else 0.dp)
-                .height(2.dp)
-                .background(if (selected) ObsidianTokens.TextPrimary else ObsidianTokens.Canvas),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -627,7 +687,7 @@ private fun PackagesGrid(
         contentPadding = PaddingValues(
             start = horizontalPadding,
             end = horizontalPadding,
-            top = 16.dp,
+            top = 12.dp,
             bottom = 24.dp,
         ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -657,156 +717,222 @@ private fun PackageTile(
     onDelete: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    var thumbnail by remember(pkg.previewFile?.absolutePath, pkg.previewFile?.lastModified(), pkg.previewFile?.length()) {
-        mutableStateOf<ImageBitmap?>(null)
+    val previewFile = pkg.previewFile
+    val fileKey = remember(
+        pkg.id,
+        previewFile?.absolutePath,
+        previewFile?.lastModified(),
+        previewFile?.length(),
+    ) {
+        if (previewFile == null) {
+            null
+        } else {
+            "${previewFile.absolutePath}:${previewFile.lastModified()}:${previewFile.length()}"
+        }
     }
 
-    LaunchedEffect(pkg.previewFile?.absolutePath, pkg.previewFile?.lastModified(), pkg.previewFile?.length()) {
-        val file = pkg.previewFile
-        thumbnail = if (file != null) thumbnailCache.load(file) else null
+    // Synchronous cache lookup ensures cached previews paint on frame 0 with zero flicker.
+    var thumbnail by remember(fileKey) {
+        mutableStateOf(thumbnailCache.getCached(previewFile))
     }
 
-    val tileShape = RoundedCornerShape(14.dp)
+    LaunchedEffect(fileKey) {
+        if (thumbnail == null && previewFile != null) {
+            thumbnail = thumbnailCache.load(previewFile)
+        }
+    }
+
+    val tileShape = RoundedCornerShape(16.dp)
+    val scrimBrush = remember {
+        Brush.verticalGradient(
+            0.0f to Color.Transparent,
+            0.42f to Color(0x9E09090B),
+            1.0f to Color(0xF009090B),
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .obsidianGlass(
+            .aspectRatio(3f / 4f)
+            .clip(tileShape)
+            .background(ObsidianTokens.Surface, tileShape)
+            .border(
+                width = 1.dp,
+                color = if (isActive) ObsidianTokens.HairlineBorderStrong else ObsidianTokens.HairlineControl,
                 shape = tileShape,
-                containerColor = ObsidianTokens.GlassTint,
-                borderColor = if (isActive) ObsidianTokens.HairlineBorderStrong else ObsidianTokens.HairlineBorder,
             )
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = { menuExpanded = true },
             ),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        val bmp = thumbnail
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = pkg.manifest.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(9f / 12f)
-                    .background(ObsidianTokens.Canvas),
+                    .fillMaxSize()
+                    .background(ObsidianTokens.Surface),
                 contentAlignment = Alignment.Center,
             ) {
-                val bmp = thumbnail
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = pkg.manifest.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        imageVector = VitroIcons.ShaderMark,
-                        contentDescription = null,
-                        tint = ObsidianTokens.TextMuted,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
+                Icon(
+                    imageVector = VitroIcons.ShaderMark,
+                    contentDescription = null,
+                    tint = ObsidianTokens.TextMuted,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+        }
 
-                if (isActive) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp),
-                        shape = RoundedCornerShape(6.dp),
-                        color = ObsidianTokens.GlassScrim,
-                        border = BorderStroke(1.dp, ObsidianTokens.HairlineBorderStrong),
-                    ) {
+        // Monochrome black-to-transparent bottom readability scrim strictly over artwork.
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.50f)
+                .background(scrimBrush),
+        )
+
+        if (isActive) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .obsidianGlass(
+                        shape = RoundedCornerShape(999.dp),
+                        containerColor = ObsidianTokens.GlassScrim,
+                        borderColor = ObsidianTokens.HairlineBorderStrong,
+                        grainAlpha = 0f,
+                    )
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(ObsidianTokens.PrimaryCta),
+                )
+                Text(
+                    text = "Active",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ObsidianTokens.TextPrimary,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(start = 12.dp, bottom = 6.dp, end = 2.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = pkg.manifest.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ObsidianTokens.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val author = pkg.manifest.author?.takeIf { it.isNotBlank() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (author != null) {
                         Text(
-                            text = "Active",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ObsidianTokens.TextPrimary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            text = author,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianTokens.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
+                    Text(
+                        text = "v${pkg.manifest.version}",
+                        style = ObsidianMonoStyle,
+                        color = ObsidianTokens.TextSecondary,
+                        maxLines = 1,
+                    )
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ObsidianTokens.GlassScrim)
-                    .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = pkg.manifest.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = ObsidianTokens.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = pkg.manifest.author?.takeIf { it.isNotBlank() } ?: "v${pkg.manifest.version}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ObsidianTokens.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = VitroIcons.MoreVert,
+                        contentDescription = "Actions for ${pkg.manifest.name}",
+                        tint = ObsidianTokens.TextPrimary,
                     )
                 }
-
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = VitroIcons.MoreVert,
-                            contentDescription = "Actions for ${pkg.manifest.name}",
-                            tint = ObsidianTokens.TextSecondary,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = ObsidianTokens.SurfaceElevated,
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Export .vtr",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = ObsidianTokens.TextPrimary,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = VitroIcons.Export,
-                                    contentDescription = null,
-                                    tint = ObsidianTokens.TextPrimary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onExport()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Delete",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = ObsidianTokens.ErrorText,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = VitroIcons.Delete,
-                                    contentDescription = null,
-                                    tint = ObsidianTokens.ErrorText,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onDelete()
-                            },
-                        )
-                    }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = ObsidianTokens.SurfaceElevated,
+                    border = BorderStroke(1.dp, ObsidianTokens.HairlineControl),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Export .vtr",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ObsidianTokens.TextPrimary,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = VitroIcons.Export,
+                                contentDescription = null,
+                                tint = ObsidianTokens.TextPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onExport()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Delete",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ObsidianTokens.ErrorText,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = VitroIcons.Delete,
+                                contentDescription = null,
+                                tint = ObsidianTokens.ErrorText,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
+                    )
                 }
             }
         }
@@ -841,63 +967,81 @@ private fun SavedPresetsList(
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 12.dp),
     ) {
-        items(items = presets, key = { it.preset.id }) { item ->
-            Row(
+        item(key = "presets_group") {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (!item.isOrphaned) {
-                            Modifier.clickable { onOpenPreset(item) }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .heightIn(min = 60.dp)
-                    .padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .obsidianGlass(
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = ObsidianTokens.Surface,
+                        borderColor = ObsidianTokens.HairlineSubtle,
+                        grainAlpha = 0.024f,
+                    ),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = item.preset.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = ObsidianTokens.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                presets.forEachIndexed { index, item ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            color = ObsidianTokens.HairlineSubtle,
+                            modifier = Modifier.padding(horizontal = 14.dp),
                         )
-                        if (item.isOrphaned) {
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (!item.isOrphaned) {
+                                    Modifier.clickable { onOpenPreset(item) }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .heightIn(min = 60.dp)
+                            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = item.preset.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ObsidianTokens.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (item.isOrphaned) {
+                                    Text(
+                                        text = "Orphaned",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ObsidianTokens.WarningText,
+                                    )
+                                }
+                            }
                             Text(
-                                text = "Orphaned",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ObsidianTokens.WarningText,
+                                text = item.packageName ?: "Missing package (${item.preset.packageId})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianTokens.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
-                    Text(
-                        text = item.packageName ?: "Missing package (${item.preset.packageId})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ObsidianTokens.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
 
-                TextButton(
-                    onClick = { onDeletePreset(item) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = ObsidianTokens.ErrorText,
-                    ),
-                ) {
-                    Text(text = "Delete", style = MaterialTheme.typography.labelLarge)
+                        TextButton(
+                            onClick = { onDeletePreset(item) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = ObsidianTokens.ErrorText,
+                            ),
+                        ) {
+                            Text(text = "Delete", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                 }
             }
-            HorizontalDivider(color = ObsidianTokens.HairlineBorder)
         }
     }
 }

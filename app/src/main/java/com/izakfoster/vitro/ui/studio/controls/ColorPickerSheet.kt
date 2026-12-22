@@ -3,18 +3,20 @@ package com.izakfoster.vitro.ui.studio.controls
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -143,18 +146,23 @@ object HsvColor {
 
 /**
  * Hand-written Compose HSV color picker sheet with saturation/value canvas, hue bar,
- * and validated `#RRGGBB` hex input (zero external color-picker libraries, §7).
+ * current-vs-default swatch comparison, and validated `#RRGGBB` hex input (zero external
+ * color-picker libraries, §7).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ColorPickerSheet(
     label: String,
     initialHex: String,
+    defaultHex: String = initialHex,
     onColorChanged: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val initialHsv = remember(initialHex) { HsvColor.hexToHsv(initialHex) }
+    val normalizedDefault = remember(defaultHex) { HsvColor.normalizeHex(defaultHex) ?: "#FFFFFF" }
+    val defaultColor = remember(normalizedDefault) { HsvColor.hexToComposeColor(normalizedDefault) }
+
     var hue by remember(initialHex) { mutableFloatStateOf(initialHsv.hue) }
     var saturation by remember(initialHex) { mutableFloatStateOf(initialHsv.saturation) }
     var value by remember(initialHex) { mutableFloatStateOf(initialHsv.value) }
@@ -175,6 +183,8 @@ fun ColorPickerSheet(
     }
 
     val previewColor = HsvColor.hsvToComposeColor(hue, saturation, value)
+    val currentNormalized = HsvColor.hsvToHex(hue, saturation, value)
+    val isModified = currentNormalized != normalizedDefault
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -183,6 +193,22 @@ fun ColorPickerSheet(
         contentColor = ObsidianTokens.TextPrimary,
         scrimColor = ObsidianTokens.GlassScrim,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(ObsidianTokens.HairlineControl),
+                )
+            }
+        },
     ) {
         Column(
             modifier = Modifier
@@ -197,19 +223,62 @@ fun ColorPickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
+                // Paired Default vs Current comparison swatch; tap left half to restore default.
+                val swatchShape = RoundedCornerShape(8.dp)
+                Row(
                     modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(previewColor)
-                        .border(1.dp, ObsidianTokens.HairlineBorderStrong, RoundedCornerShape(8.dp)),
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = ObsidianTokens.TextPrimary,
-                    modifier = Modifier.weight(1f),
-                )
+                        .width(56.dp)
+                        .height(30.dp)
+                        .clip(swatchShape)
+                        .border(1.dp, ObsidianTokens.HairlineControl, swatchShape),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(defaultColor)
+                            .then(
+                                if (isModified) {
+                                    Modifier
+                                        .clickable(role = Role.Button) {
+                                            val parsed = HsvColor.hexToHsv(normalizedDefault)
+                                            applyHsv(parsed.hue, parsed.saturation, parsed.value)
+                                        }
+                                        .semantics {
+                                            contentDescription = "Reset $label to default $normalizedDefault"
+                                        }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(ObsidianTokens.HairlineControl),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(previewColor),
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ObsidianTokens.TextPrimary,
+                    )
+                    Text(
+                        text = if (isModified) "Default $normalizedDefault" else "Default",
+                        style = ObsidianMonoStyle,
+                        color = ObsidianTokens.TextSecondary,
+                    )
+                }
+
                 TextButton(
                     onClick = onDismiss,
                     modifier = Modifier.heightIn(min = 48.dp),
@@ -227,8 +296,7 @@ fun ColorPickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(192.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(1.dp, ObsidianTokens.HairlineBorder, RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .testTag("color_picker_sv_canvas")
                     .semantics { contentDescription = "$label saturation and brightness picker" }
                     .pointerInput(Unit) {
@@ -259,16 +327,25 @@ fun ColorPickerSheet(
                         colors = listOf(Color.Transparent, Color.Black),
                     ),
                 )
+                val borderStroke = 1.dp.toPx()
+                val corner = CornerRadius(12.dp.toPx(), 12.dp.toPx())
+                drawRoundRect(
+                    color = ObsidianTokens.HairlineControl,
+                    topLeft = Offset(borderStroke / 2f, borderStroke / 2f),
+                    size = Size(size.width - borderStroke, size.height - borderStroke),
+                    cornerRadius = corner,
+                    style = Stroke(width = borderStroke),
+                )
                 val cx = saturation * size.width
                 val cy = (1f - value) * size.height
                 drawCircle(
-                    color = Color.Black,
+                    color = ObsidianTokens.Canvas,
                     radius = 9.dp.toPx(),
                     center = Offset(cx, cy),
                     style = Stroke(width = 2.dp.toPx()),
                 )
                 drawCircle(
-                    color = Color.White,
+                    color = ObsidianTokens.TextPrimary,
                     radius = 7.5.dp.toPx(),
                     center = Offset(cx, cy),
                     style = Stroke(width = 1.5.dp.toPx()),
@@ -307,9 +384,9 @@ fun ColorPickerSheet(
                         }
                     },
             ) {
-                val barHeight = 22.dp.toPx()
+                val barHeight = 18.dp.toPx()
                 val top = (size.height - barHeight) / 2f
-                val corner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                val corner = CornerRadius(9.dp.toPx(), 9.dp.toPx())
                 drawRoundRect(
                     brush = Brush.horizontalGradient(colors = hueStops),
                     topLeft = Offset(0f, top),
@@ -317,20 +394,30 @@ fun ColorPickerSheet(
                     cornerRadius = corner,
                 )
                 drawRoundRect(
-                    color = ObsidianTokens.HairlineBorder,
+                    color = ObsidianTokens.HairlineControl,
                     topLeft = Offset(0f, top),
                     size = Size(size.width, barHeight),
                     cornerRadius = corner,
                     style = Stroke(width = 1.dp.toPx()),
                 )
-                val thumbX = (hue / 360f).coerceIn(0f, 1f) * size.width
-                val thumbWidth = 6.dp.toPx()
-                val thumbHeight = 30.dp.toPx()
-                drawRoundRect(
+                val thumbRadius = 9.dp.toPx()
+                val thumbX = ((hue / 360f).coerceIn(0f, 1f) * size.width)
+                    .coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
+                val thumbCenter = Offset(thumbX, size.height / 2f)
+                drawCircle(
+                    color = ObsidianTokens.Canvas,
+                    radius = thumbRadius + 1.5.dp.toPx(),
+                    center = thumbCenter,
+                )
+                drawCircle(
                     color = ObsidianTokens.TextPrimary,
-                    topLeft = Offset((thumbX - thumbWidth / 2f).coerceIn(0f, size.width - thumbWidth), (size.height - thumbHeight) / 2f),
-                    size = Size(thumbWidth, thumbHeight),
-                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                    radius = thumbRadius,
+                    center = thumbCenter,
+                )
+                drawCircle(
+                    color = HsvColor.hsvToComposeColor(hue, 1f, 1f),
+                    radius = thumbRadius - 2.5.dp.toPx(),
+                    center = thumbCenter,
                 )
             }
 
@@ -372,8 +459,10 @@ fun ColorPickerSheet(
                 ),
                 shape = RoundedCornerShape(10.dp),
                 colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = ObsidianTokens.ControlTrack,
+                    unfocusedContainerColor = ObsidianTokens.ControlTrack,
                     focusedBorderColor = ObsidianTokens.HairlineBorderStrong,
-                    unfocusedBorderColor = ObsidianTokens.HairlineBorder,
+                    unfocusedBorderColor = ObsidianTokens.HairlineControl,
                     errorBorderColor = ObsidianTokens.Error,
                     focusedTextColor = ObsidianTokens.TextPrimary,
                     unfocusedTextColor = ObsidianTokens.TextPrimary,

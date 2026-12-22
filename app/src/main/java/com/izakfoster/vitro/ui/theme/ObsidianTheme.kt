@@ -15,17 +15,33 @@ import androidx.compose.ui.unit.sp
 
 /**
  * Dark Obsidian Glass design tokens (`DESIGN_SPEC.md`, blueprint §7).
- * Monochrome neutral chrome with a single semantic error accent; shaders supply all color.
+ * Monochrome neutral chrome with 3-step tonal depth and semantic status accents; shaders supply all color.
  */
 object ObsidianTokens {
+    // 3-step monochrome tonal depth: Canvas -> Surface -> SurfaceElevated
     val Canvas = Color(0xFF09090B)
-    val Surface = Color(0xFF121216)
-    val SurfaceElevated = Color(0xFF1A1A20)
-    val GlassTint = Color(0xCC121216)
-    val GlassScrim = Color(0xB309090B)
-    val HairlineBorder = Color(0x1FFFFFFF)
-    val HairlineBorderStrong = Color(0x33FFFFFF)
-    val TextPrimary = Color(0xFFF4F4F5)
+    val ControlTrack = Color(0xFF0D0E12)
+    val Surface = Color(0xFF111216)
+    val SurfaceElevated = Color(0xFF1C1D24)
+    val SurfaceSelected = Color(0xFF22232A)
+
+    val GlassTint = Color(0xE0111216)
+    val GlassScrim = Color(0xCC09090B)
+
+    val HairlineSubtle = Color(0x14FFFFFF) // 8% white
+    val HairlineBorder = Color(0x14FFFFFF) // 8% white default container hairline
+    val HairlineControl = Color(0x29FFFFFF) // 16% white resting interactive control border
+    val HairlineBorderStrong = Color(0x38FFFFFF) // 22% white active/selected hairline border
+    val SpecularHighlight = Color(0x24FFFFFF) // subtle top-edge 1 px inner specular highlight
+
+    // Reserved strictly for the single primary CTA per screen (Import, Set as wallpaper, confirm).
+    val PrimaryCta = Color(0xFFEAECEF)
+    val OnPrimaryCta = Color(0xFF09090B)
+
+    val SliderTrackActive = Color(0xFFD4D6DC)
+    val SliderTrackInactive = Color(0x1FFFFFFF) // 12% white
+
+    val TextPrimary = Color(0xFFF4F4F6)
     val TextSecondary = Color(0xFFA1A1AA)
     val TextMuted = Color(0xFF71717A)
 
@@ -47,11 +63,20 @@ val ObsidianMonoStyle = TextStyle(
     fontWeight = FontWeight.Normal,
     fontSize = 12.sp,
     lineHeight = 18.sp,
+    fontFeatureSettings = "tnum",
+)
+
+val ObsidianTabularLabelStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.Medium,
+    fontSize = 14.sp,
+    lineHeight = 20.sp,
+    fontFeatureSettings = "tnum",
 )
 
 private val ObsidianColorScheme = darkColorScheme(
-    primary = ObsidianTokens.TextPrimary,
-    onPrimary = ObsidianTokens.Canvas,
+    primary = ObsidianTokens.PrimaryCta,
+    onPrimary = ObsidianTokens.OnPrimaryCta,
     secondary = ObsidianTokens.TextSecondary,
     onSecondary = ObsidianTokens.Canvas,
     background = ObsidianTokens.Canvas,

@@ -22,6 +22,18 @@ class ThumbnailCache(maxSizeKb: Int = DEFAULT_MAX_SIZE_KB) {
         }
     }
 
+    /**
+     * Synchronous memory-cache lookup so composable tiles paint cached thumbnails on frame 0
+     * without flashing a placeholder on tab switches or recomposition.
+     */
+    fun getCached(previewFile: File?): ImageBitmap? {
+        if (previewFile == null) return null
+        val key = cacheKey(previewFile)
+        return synchronized(cache) {
+            cache.get(key)
+        }
+    }
+
     suspend fun load(previewFile: File): ImageBitmap? = withContext(Dispatchers.IO) {
         if (!previewFile.isFile) return@withContext null
         val key = cacheKey(previewFile)

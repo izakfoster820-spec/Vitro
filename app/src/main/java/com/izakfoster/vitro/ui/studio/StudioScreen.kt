@@ -5,8 +5,8 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -58,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -76,6 +78,7 @@ import com.izakfoster.vitro.ui.theme.ObsidianMonoStyle
 import com.izakfoster.vitro.ui.theme.ObsidianTokens
 import com.izakfoster.vitro.ui.theme.VitroIcons
 import com.izakfoster.vitro.ui.theme.obsidianGlass
+import com.izakfoster.vitro.ui.theme.obsidianPill
 import com.izakfoster.vitro.wallpaper.VitroWallpaperService
 import kotlinx.coroutines.delay
 
@@ -149,6 +152,7 @@ fun StudioScreen(
         ColorPickerSheet(
             label = activeColorParam.label,
             initialHex = state.colorHex(activeColorParam),
+            defaultHex = activeColorParam.default,
             onColorChanged = { hex -> viewModel.onColorParamChanged(activeColorParam.id, hex) },
             onDismiss = { colorPickerParamId = null },
         )
@@ -178,7 +182,11 @@ private fun CompactStudioLayout(
 ) {
     var sheetExpanded by rememberSaveable { mutableStateOf(false) }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianTokens.Canvas),
+    ) {
         val maxSheetHeight = (maxHeight * 0.62f).coerceAtLeast(280.dp)
 
         // Unobstructed full-bleed GL preview surface.
@@ -244,7 +252,11 @@ private fun SplitStudioLayout(
     onOpenSavePreset: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier = modifier.fillMaxSize()) {
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianTokens.Canvas),
+    ) {
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -276,13 +288,13 @@ private fun SplitStudioLayout(
             }
         }
 
-        VerticalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineBorder)
+        VerticalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineSubtle)
 
         Column(
             modifier = Modifier
-                .width(360.dp)
+                .width(372.dp)
                 .fillMaxHeight()
-                .background(ObsidianTokens.GlassTint)
+                .background(ObsidianTokens.Canvas)
                 .windowInsetsPadding(
                     WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Vertical),
                 ),
@@ -292,7 +304,7 @@ private fun SplitStudioLayout(
                 resetEnabled = state.manifest != null,
                 trailing = null,
             )
-            HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineBorder)
+            HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineSubtle)
 
             val manifest = state.manifest
             if (manifest != null) {
@@ -319,7 +331,7 @@ private fun SplitStudioLayout(
                         onResetBloomThreshold = viewModel::resetBloomThreshold,
                     )
                 }
-                HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineBorder)
+                HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineSubtle)
                 StudioActionFooter(
                     isApplyingWallpaper = state.isApplyingWallpaper,
                     onSavePreset = onOpenSavePreset,
@@ -380,36 +392,54 @@ private fun StudioTopBar(
     onSimulateUnlock: () -> Unit,
     onToggleDiagnostics: () -> Unit,
 ) {
-    val barShape = RoundedCornerShape(14.dp)
+    val pillShape = RoundedCornerShape(12.dp)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .obsidianGlass(
-                shape = barShape,
-                containerColor = ObsidianTokens.GlassScrim,
-                borderColor = ObsidianTokens.HairlineBorder,
-            )
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier.size(48.dp),
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clickable(role = Role.Button, onClick = onBack),
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = VitroIcons.ArrowBack,
-                contentDescription = "Back",
-                tint = ObsidianTokens.TextPrimary,
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .obsidianGlass(
+                        shape = pillShape,
+                        containerColor = ObsidianTokens.GlassScrim,
+                        borderColor = ObsidianTokens.HairlineControl,
+                        grainAlpha = 0.02f,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = VitroIcons.ArrowBack,
+                    contentDescription = "Back",
+                    tint = ObsidianTokens.TextPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
+
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 4.dp),
+                .heightIn(min = 40.dp)
+                .obsidianGlass(
+                    shape = pillShape,
+                    containerColor = ObsidianTokens.GlassScrim,
+                    borderColor = ObsidianTokens.HairlineSubtle,
+                    grainAlpha = 0.02f,
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 color = ObsidianTokens.TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -417,51 +447,79 @@ private fun StudioTopBar(
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = ObsidianTokens.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        IconButton(
-            onClick = onSimulateUnlock,
-            modifier = Modifier
-                .size(48.dp)
-                .testTag("studio_simulate_unlock"),
-        ) {
-            Icon(
-                imageVector = VitroIcons.Unlock,
-                contentDescription = "Simulate unlock",
-                tint = if (isUnlockSimulating) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary,
-            )
-        }
-        val toggleShape = RoundedCornerShape(10.dp)
+
         Box(
             modifier = Modifier
-                .padding(end = 4.dp)
                 .heightIn(min = 48.dp)
-                .clip(toggleShape)
-                .background(
-                    if (diagnosticsVisible) ObsidianTokens.TextPrimary else ObsidianTokens.SurfaceElevated,
-                    toggleShape,
+                .clickable(role = Role.Button, onClick = onSimulateUnlock)
+                .testTag("studio_simulate_unlock"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .obsidianPill(
+                        selected = isUnlockSimulating,
+                        shape = pillShape,
+                        restingColor = ObsidianTokens.GlassScrim,
+                        restingBorderColor = ObsidianTokens.HairlineControl,
+                    )
+                    .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = VitroIcons.Unlock,
+                    contentDescription = "Simulate unlock",
+                    tint = if (isUnlockSimulating) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary,
+                    modifier = Modifier.size(18.dp),
                 )
-                .border(
-                    width = 1.dp,
-                    color = if (diagnosticsVisible) ObsidianTokens.TextPrimary else ObsidianTokens.HairlineBorderStrong,
-                    shape = toggleShape,
-                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
                 .clickable(role = Role.Button, onClick = onToggleDiagnostics)
-                .padding(horizontal = 12.dp)
                 .testTag("studio_diagnostics_toggle")
                 .semantics { contentDescription = "Toggle diagnostics" },
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = "FPS",
-                style = ObsidianMonoStyle,
-                color = if (diagnosticsVisible) ObsidianTokens.Canvas else ObsidianTokens.TextPrimary,
-            )
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .obsidianPill(
+                        selected = diagnosticsVisible,
+                        shape = pillShape,
+                        restingColor = ObsidianTokens.GlassScrim,
+                        restingBorderColor = ObsidianTokens.HairlineControl,
+                    )
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (diagnosticsVisible) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(ObsidianTokens.PrimaryCta),
+                    )
+                }
+                Text(
+                    text = "FPS",
+                    style = ObsidianMonoStyle,
+                    color = ObsidianTokens.TextPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }
@@ -532,8 +590,9 @@ private fun CompactControlsSheet(
             .heightIn(max = maxHeight)
             .obsidianGlass(
                 shape = sheetShape,
-                containerColor = ObsidianTokens.GlassTint,
-                borderColor = ObsidianTokens.HairlineBorder,
+                containerColor = Color(0xF509090B),
+                borderColor = ObsidianTokens.HairlineControl,
+                grainAlpha = 0.02f,
             )
             .navigationBarsPadding(),
     ) {
@@ -568,7 +627,7 @@ private fun CompactControlsSheet(
                         .width(36.dp)
                         .height(4.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(ObsidianTokens.HairlineBorderStrong),
+                        .background(ObsidianTokens.HairlineControl),
                 )
             }
             ControlsHeaderRow(
@@ -592,7 +651,7 @@ private fun CompactControlsSheet(
         }
 
         if (expanded) {
-            HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineBorder)
+            HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineSubtle)
             Column(
                 modifier = Modifier
                     .weight(1f, fill = false)
@@ -618,7 +677,7 @@ private fun CompactControlsSheet(
             }
         }
 
-        HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineBorder)
+        HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineSubtle)
         StudioActionFooter(
             isApplyingWallpaper = state.isApplyingWallpaper,
             onSavePreset = onOpenSavePreset,
@@ -679,9 +738,10 @@ private fun StudioActionFooter(
             onClick = onSavePreset,
             shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = ObsidianTokens.SurfaceElevated,
                 contentColor = ObsidianTokens.TextPrimary,
             ),
-            border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianTokens.HairlineBorderStrong),
+            border = BorderStroke(1.dp, ObsidianTokens.HairlineControl),
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = 48.dp)
@@ -699,8 +759,8 @@ private fun StudioActionFooter(
             enabled = !isApplyingWallpaper,
             shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = ObsidianTokens.TextPrimary,
-                contentColor = ObsidianTokens.Canvas,
+                containerColor = ObsidianTokens.PrimaryCta,
+                contentColor = ObsidianTokens.OnPrimaryCta,
                 disabledContainerColor = ObsidianTokens.SurfaceElevated,
                 disabledContentColor = ObsidianTokens.TextMuted,
             ),
@@ -726,6 +786,7 @@ private fun LoadingOverlay(modifier: Modifier = Modifier) {
             .obsidianGlass(
                 shape = RoundedCornerShape(14.dp),
                 containerColor = ObsidianTokens.GlassScrim,
+                borderColor = ObsidianTokens.HairlineControl,
             )
             .padding(20.dp),
     ) {
@@ -763,7 +824,11 @@ private fun LoadErrorOverlay(
         OutlinedButton(
             onClick = onBack,
             shape = RoundedCornerShape(10.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianTokens.HairlineBorderStrong),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = ObsidianTokens.SurfaceElevated,
+                contentColor = ObsidianTokens.TextPrimary,
+            ),
+            border = BorderStroke(1.dp, ObsidianTokens.HairlineControl),
             modifier = Modifier.heightIn(min = 48.dp),
         ) {
             Text(
@@ -823,8 +888,10 @@ private fun SavePresetDialog(
                     },
                     shape = RoundedCornerShape(10.dp),
                     colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = ObsidianTokens.ControlTrack,
+                        unfocusedContainerColor = ObsidianTokens.ControlTrack,
                         focusedBorderColor = ObsidianTokens.HairlineBorderStrong,
-                        unfocusedBorderColor = ObsidianTokens.HairlineBorder,
+                        unfocusedBorderColor = ObsidianTokens.HairlineControl,
                         errorBorderColor = ObsidianTokens.Error,
                         focusedTextColor = ObsidianTokens.TextPrimary,
                         unfocusedTextColor = ObsidianTokens.TextPrimary,
@@ -861,8 +928,10 @@ private fun SavePresetDialog(
                 enabled = !isSaving,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = ObsidianTokens.TextPrimary,
-                    contentColor = ObsidianTokens.Canvas,
+                    containerColor = ObsidianTokens.PrimaryCta,
+                    contentColor = ObsidianTokens.OnPrimaryCta,
+                    disabledContainerColor = ObsidianTokens.SurfaceElevated,
+                    disabledContentColor = ObsidianTokens.TextMuted,
                 ),
                 modifier = Modifier
                     .heightIn(min = 48.dp)

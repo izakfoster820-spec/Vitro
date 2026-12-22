@@ -1,5 +1,13 @@
 package com.izakfoster.vitro.ui.nav
 
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -25,6 +33,7 @@ import com.izakfoster.vitro.ui.settings.SettingsScreen
 import com.izakfoster.vitro.ui.settings.SettingsViewModel
 import com.izakfoster.vitro.ui.studio.StudioScreen
 import com.izakfoster.vitro.ui.studio.StudioViewModel
+import com.izakfoster.vitro.ui.theme.ObsidianTokens
 import kotlinx.coroutines.flow.Flow
 
 @Composable
@@ -101,11 +110,49 @@ fun VitroNavHost(
 
     NavDisplay(
         backStack = backStack,
-        modifier = modifier,
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianTokens.Canvas),
         onBack = {
             if (backStack.size > 1) {
                 backStack.removeLastOrNull()
             }
+        },
+        transitionSpec = {
+            ContentTransform(
+                targetContentEnter = slideInHorizontally(
+                    animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+                ) { fullWidth -> fullWidth },
+                initialContentExit = slideOutHorizontally(
+                    animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+                ) { fullWidth -> -fullWidth / 4 },
+                targetContentZIndex = 2f,
+                sizeTransform = SizeTransform(clip = true),
+            )
+        },
+        popTransitionSpec = {
+            ContentTransform(
+                targetContentEnter = slideInHorizontally(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                ) { fullWidth -> -fullWidth / 4 },
+                initialContentExit = slideOutHorizontally(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                ) { fullWidth -> fullWidth },
+                targetContentZIndex = 1f,
+                sizeTransform = SizeTransform(clip = true),
+            )
+        },
+        predictivePopTransitionSpec = { _ ->
+            ContentTransform(
+                targetContentEnter = slideInHorizontally(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                ) { fullWidth -> -fullWidth / 4 },
+                initialContentExit = slideOutHorizontally(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                ) { fullWidth -> fullWidth },
+                targetContentZIndex = 1f,
+                sizeTransform = SizeTransform(clip = true),
+            )
         },
         entryProvider = entryProvider {
             entry<VitroDestination.Library> {

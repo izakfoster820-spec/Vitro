@@ -73,9 +73,11 @@ fun DiagnosticsOverlay(
             .testTag("diagnostics_overlay")
             .widthIn(min = 216.dp, max = 300.dp)
             .obsidianGlass(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 containerColor = ObsidianTokens.GlassScrim,
-                borderColor = ObsidianTokens.HairlineBorder,
+                borderColor = ObsidianTokens.HairlineControl,
+                grainAlpha = 0.02f,
+                specularHighlight = true,
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
