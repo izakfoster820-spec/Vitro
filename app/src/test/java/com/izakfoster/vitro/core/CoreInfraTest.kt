@@ -105,4 +105,28 @@ class CoreInfraTest {
             val _ = VitroJson.strict.decodeFromString<StrictSample>("""{"count":Infinity}""")
         }
     }
+
+    @Test
+    fun vitroPathsPresetFileValidatesIdsAndVitroActionsMatchContract() {
+        val filesDir = tempFolder.newFolder("files_presets")
+        val cacheDir = tempFolder.newFolder("cache_presets")
+        val paths = VitroPaths(filesDir = filesDir, cacheDir = cacheDir)
+
+        val uuid = "7c1f9b2e-1a2b-4c3d-8e9f-001122334455"
+        assertEquals(File(filesDir, "presets/$uuid.json"), paths.presetFile(uuid))
+        assertEquals(File(filesDir, "presets/preset_1.json"), paths.presetFile("preset_1"))
+
+        for (badId in listOf("", "../escape", "a/b", "a\\b", ".hidden", "has space", "bad.dot")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                paths.presetFile(badId)
+            }
+        }
+
+        assertEquals("com.izakfoster.vitro.action.RELOAD_CONFIG", VitroActions.ACTION_RELOAD_CONFIG)
+        assertEquals("com.izakfoster.vitro.action.STATUS_UPDATED", VitroActions.ACTION_STATUS_UPDATED)
+        assertEquals("com.izakfoster.vitro.extra.SCOPE", VitroActions.EXTRA_SCOPE)
+        assertEquals("com.izakfoster.vitro.extra.REVISION", VitroActions.EXTRA_REVISION)
+        assertEquals("active", VitroActions.SCOPE_ACTIVE)
+        assertEquals("settings", VitroActions.SCOPE_SETTINGS)
+    }
 }

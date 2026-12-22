@@ -60,6 +60,11 @@ class VitroPaths(
         return File(trashRootDir, "$id-$timestampMs")
     }
 
+    fun presetFile(presetId: String): File {
+        require(PRESET_ID_REGEX.matches(presetId)) { "Invalid preset id: $presetId" }
+        return File(presetsDir, "$presetId.json")
+    }
+
     fun importCacheFile(uuid: String): File {
         require(SAFE_SEGMENT_REGEX.matches(uuid)) { "Invalid import cache id: $uuid" }
         return File(importCacheDir, "$uuid.vtr")
@@ -67,6 +72,7 @@ class VitroPaths(
 
     companion object {
         val PACKAGE_ID_REGEX: Regex = Regex("^[a-z0-9][a-z0-9._-]{2,63}$")
+        val PRESET_ID_REGEX: Regex = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
         private val SAFE_SEGMENT_REGEX: Regex = Regex("^[A-Za-z0-9._-]{1,128}$")
     }
 }
