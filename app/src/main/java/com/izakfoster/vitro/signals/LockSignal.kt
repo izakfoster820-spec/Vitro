@@ -25,9 +25,14 @@ class LockSignal(
     private var state: LockState = initialState
     private var enteredAtNanos: Long = clock.monotonicNanos()
     private var isVisible: Boolean = false
-    private var isKeyguardLocked: Boolean = (initialState == LockState.Locked)
+    private var isKeyguardLocked: Boolean = (initialState == LockState.Locked || initialState == LockState.Off)
     private var hasAcceptedUserPresent: Boolean = false
     private var lastAcceptedUserPresentNanos: Long = 0L
+
+    /** True while the engine may need to poll KeyguardManager to detect a missed unlock broadcast. */
+    @Volatile
+    var needsUnlockPoll: Boolean = (initialState == LockState.Locked || initialState == LockState.Off)
+        private set
 
     fun currentState(): LockState = synchronized(lock) {
         advanceTimeLocked(clock.monotonicNanos())
@@ -38,16 +43,17 @@ class LockSignal(
         val now = clock.monotonicNanos()
         advanceTimeLocked(now)
         isKeyguardLocked = keyguardLocked
-        if (state == LockState.Off) {
-            if (keyguardLocked) {
-                enterStateLocked(LockState.Locked, now)
-            } else {
-                enterArmedLocked(now)
-            }
+        if (keyguardLocked) {
+            enterStateLocked(LockState.Locked, now)
+        } else if (state == LockState.Locked) {
+            triggerUnlockTransitionLocked(now)
+        } else if (state == LockState.Off) {
+            enterStateLocked(LockState.Unlocked, now)
         }
     }
 
     fun screenOff() = synchronized(lock) {
+        isKeyguardLocked = true
         enterStateLocked(LockState.Off, clock.monotonicNanos())
     }
 
@@ -55,13 +61,8 @@ class LockSignal(
         val now = clock.monotonicNanos()
         advanceTimeLocked(now)
         isKeyguardLocked = false
-        if (hasAcceptedUserPresent && (now - lastAcceptedUserPresentNanos) < USER_PRESENT_DEDUPE_NANOS) {
-            return@synchronized
-        }
         if (state == LockState.Locked || state == LockState.Off) {
-            hasAcceptedUserPresent = true
-            lastAcceptedUserPresentNanos = now
-            enterArmedLocked(now)
+            triggerUnlockTransitionLocked(now)
         }
     }
 
@@ -75,20 +76,21 @@ class LockSignal(
     }
 
     /**
-     * Updates keyguard lock state polled strictly at gate transitions (never per frame).
+     * Updates keyguard lock state polled at gate transitions or via throttled visible-while-locked
+     * fallback (for OEMs like HyperOS that delay or drop `ACTION_USER_PRESENT`).
      */
     fun keyguardLocked(locked: Boolean) = synchronized(lock) {
         val now = clock.monotonicNanos()
         advanceTimeLocked(now)
         isKeyguardLocked = locked
-        if (state == LockState.Off) {
-            if (locked) {
+        if (locked) {
+            if (state != LockState.Locked) {
                 enterStateLocked(LockState.Locked, now)
-            } else {
-                enterStateLocked(LockState.Unlocked, now)
             }
-        } else if (state == LockState.Unlocked && locked) {
-            enterStateLocked(LockState.Locked, now)
+        } else if (state == LockState.Off) {
+            enterStateLocked(LockState.Unlocked, now)
+        } else if (state == LockState.Locked) {
+            triggerUnlockTransitionLocked(now)
         }
     }
 
@@ -127,6 +129,16 @@ class LockSignal(
         }
     }
 
+    private fun triggerUnlockTransitionLocked(nowNanos: Long) {
+        if (hasAcceptedUserPresent && (nowNanos - lastAcceptedUserPresentNanos) < USER_PRESENT_DEDUPE_NANOS) {
+            enterStateLocked(LockState.Unlocked, nowNanos)
+            return
+        }
+        hasAcceptedUserPresent = true
+        lastAcceptedUserPresentNanos = nowNanos
+        enterArmedLocked(nowNanos)
+    }
+
     private fun enterArmedLocked(nowNanos: Long) {
         if (isVisible) {
             enterStateLocked(LockState.Unlocking, nowNanos)
@@ -138,6 +150,7 @@ class LockSignal(
     private fun enterStateLocked(next: LockState, nowNanos: Long) {
         state = next
         enteredAtNanos = nowNanos
+        needsUnlockPoll = (next == LockState.Locked || next == LockState.Off)
     }
 
     private fun advanceTimeLocked(nowNanos: Long) {

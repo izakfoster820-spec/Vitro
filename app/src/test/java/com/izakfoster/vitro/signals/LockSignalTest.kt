@@ -2,6 +2,7 @@ package com.izakfoster.vitro.signals
 
 import com.izakfoster.vitro.core.Clock
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -110,16 +111,20 @@ class LockSignalTest {
         assertEquals(beforeDup.first, afterDup.first, 1e-6f)
         assertEquals(beforeDup.second, afterDup.second, 1e-6f)
 
-        // Screen off + on + userPresent within 2 s of t=0 -> still ignored by dedupe window.
+        // Screen off + on + userPresent within 2 s of t=0 -> suppresses duplicate pulse
+        // but snaps cleanly to Unlocked instead of deadlocking in Locked.
         clock.advanceMs(500L) // t = 1.0 s
         signal.screenOff()
         signal.screenOn(keyguardLocked = true)
         signal.userPresent()
-        assertEquals(LockState.Locked, signal.currentState())
-        assertEquals(0f to 0f, signal.sample())
+        assertEquals(LockState.Unlocked, signal.currentState())
+        assertEquals(1f to 0f, signal.sample())
+        assertFalse(signal.needsUnlockPoll)
 
-        // After 2.0 s window elapses -> accepted.
+        // After 2.0 s window elapses -> lock/unlock triggers a fresh Unlocking pulse.
         clock.advanceMs(1_000L) // t = 2.0 s
+        signal.screenOff()
+        signal.screenOn(keyguardLocked = true)
         signal.userPresent()
         assertEquals(LockState.Unlocking, signal.currentState())
     }
@@ -138,6 +143,7 @@ class LockSignalTest {
         signal.screenOff()
         assertEquals(LockState.Off, signal.currentState())
         assertEquals(0f to 0f, signal.sample())
+        assertTrue(signal.needsUnlockPoll)
     }
 
     @Test
@@ -176,22 +182,112 @@ class LockSignalTest {
     }
 
     @Test
-    fun keyguardLockedOnlyTransitionsOffOrUnlockedNotLockedToArmed() {
-        val clock = FakeClock(0L)
+    fun initUnlockedAndAppSwitchingStayUnlockedWithoutPulse() {
+        val clock = FakeClock(1_000_000_000L)
+        val signal = LockSignal(clock, LockState.Unlocked)
+        assertFalse(signal.needsUnlockPoll)
+
+        signal.visible(true)
+        signal.keyguardLocked(false)
+        assertEquals(LockState.Unlocked, signal.currentState())
+        assertEquals(1f to 0f, signal.sample())
+
+        // App switching (hidden then visible while still unlocked) must not pulse or sweep.
+        clock.advanceMs(5_000L)
+        signal.visible(false)
+        clock.advanceMs(2_000L)
+        signal.keyguardLocked(false)
+        signal.visible(true)
+        assertEquals(LockState.Unlocked, signal.currentState())
+        assertEquals(1f to 0f, signal.sample())
+        assertFalse(signal.needsUnlockPoll)
+    }
+
+    @Test
+    fun screenOnWithoutKeyguardSnapsToUnlockedWithoutScreenOnSweep() {
+        val clock = FakeClock(1_000_000_000L)
+        val signal = LockSignal(clock, LockState.Off)
+        signal.visible(true)
+
+        signal.screenOn(keyguardLocked = false)
+        assertEquals(LockState.Unlocked, signal.currentState())
+        assertEquals(1f to 0f, signal.sample())
+        assertFalse(signal.needsUnlockPoll)
+
+        // Screen on WITH keyguard locked must stay Locked with zero pulse.
+        signal.screenOff()
+        assertEquals(LockState.Off, signal.currentState())
+        signal.screenOn(keyguardLocked = true)
+        assertEquals(LockState.Locked, signal.currentState())
+        assertEquals(0f to 0f, signal.sample())
+        assertTrue(signal.needsUnlockPoll)
+    }
+
+    @Test
+    fun keyguardFlipFallbackTriggersSingleUnlockAndDeduplicatesBroadcast() {
+        val clock = FakeClock(10_000_000_000L)
         val signal = LockSignal(clock, LockState.Off)
 
         signal.keyguardLocked(true)
         assertEquals(LockState.Locked, signal.currentState())
+        assertTrue(signal.needsUnlockPoll)
 
-        // Polling keyguardLocked(false) must NOT bypass userPresent() per §4.1.
+        // Visible Lock Screen -> keyguardLocked(false) triggers smooth Unlocking even if
+        // ACTION_USER_PRESENT was delayed or dropped by OEM (e.g. HyperOS).
+        signal.visible(true)
         signal.keyguardLocked(false)
-        assertEquals(LockState.Locked, signal.currentState())
+        assertEquals(LockState.Unlocking, signal.currentState())
+        assertFalse(signal.needsUnlockPoll)
 
+        clock.advanceMs(300L)
+        val peak = signal.sample()
+        assertEquals(1f, peak.second, 1e-4f)
+
+        // Delayed ACTION_USER_PRESENT right after poll-triggered unlock must NOT restart or double-pulse.
+        signal.userPresent()
+        assertEquals(LockState.Unlocking, signal.currentState())
+        val afterBroadcast = signal.sample()
+        assertEquals(peak.first, afterBroadcast.first, 1e-6f)
+        assertEquals(peak.second, afterBroadcast.second, 1e-6f)
+
+        // Hidden Lock Screen -> keyguardLocked(false) arms until visible(true).
+        clock.advanceMs(3_000L)
+        signal.screenOff()
+        signal.visible(false)
+        signal.screenOn(keyguardLocked = true)
+        assertEquals(LockState.Locked, signal.currentState())
+        signal.keyguardLocked(false)
+        assertEquals(LockState.Armed, signal.currentState())
+        signal.visible(true)
+        assertEquals(LockState.Unlocking, signal.currentState())
+
+        // Off -> keyguardLocked(false) snaps cleanly to Unlocked with zero sweep.
         signal.screenOff()
         signal.keyguardLocked(false)
         assertEquals(LockState.Unlocked, signal.currentState())
+        assertEquals(1f to 0f, signal.sample())
+        assertFalse(signal.needsUnlockPoll)
 
         signal.keyguardLocked(true)
         assertEquals(LockState.Locked, signal.currentState())
+        assertTrue(signal.needsUnlockPoll)
+    }
+
+    @Test
+    fun userPresentFollowedByKeyguardFalsePollIsNoOp() {
+        val clock = FakeClock(10_000_000_000L)
+        val signal = LockSignal(clock, LockState.Locked)
+        signal.visible(true)
+
+        signal.userPresent()
+        assertEquals(LockState.Unlocking, signal.currentState())
+        clock.advanceMs(200L)
+        val beforePoll = signal.sample()
+
+        signal.keyguardLocked(false)
+        val afterPoll = signal.sample()
+        assertEquals(LockState.Unlocking, signal.currentState())
+        assertEquals(beforePoll.first, afterPoll.first, 1e-6f)
+        assertEquals(beforePoll.second, afterPoll.second, 1e-6f)
     }
 }

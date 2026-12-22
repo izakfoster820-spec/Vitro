@@ -58,6 +58,7 @@ class VitroEngine(
     private val lockScratch = FloatArray(2)
     private val motionScratch = FloatArray(2)
     private var lastSampledInputs: UniformInputs = UniformInputs.Neutral
+    private var lastKeyguardPollNanos: Long = Long.MIN_VALUE
 
     @Volatile
     private var lockSignal: LockSignal? = null
@@ -250,8 +251,16 @@ class VitroEngine(
 
     fun onVisibilityChanged(visible: Boolean) {
         runCatching {
-            engineVisible = visible
+            synchronized(gateLock) {
+                engineVisible = visible
+                if (visible && (powerManager?.isInteractive == true)) {
+                    screenInteractive = true
+                }
+            }
             updateRenderGate()
+            if (visible && !isPreviewCached) {
+                lockSignal?.keyguardLocked(keyguardLockedProvider())
+            }
         }.onFailure { t ->
             Log.e(TAG, "onVisibilityChanged failed for engine=$engineId", t)
         }
@@ -312,6 +321,7 @@ class VitroEngine(
         }
 
         if (transitionToOpen) {
+            lastKeyguardPollNanos = Long.MIN_VALUE
             displayRotation = displayRotationProvider()
             if (!isPreviewCached) {
                 lockSignal?.keyguardLocked(keyguardLockedProvider())
@@ -331,6 +341,16 @@ class VitroEngine(
     private fun sampleInputsOnRenderThread(frameTimeNanos: Long): UniformInputs {
         val signal = lockSignal
         if (signal != null) {
+            if (!isPreviewCached && signal.needsUnlockPoll) {
+                val lastPoll = lastKeyguardPollNanos
+                if (lastPoll == Long.MIN_VALUE || (frameTimeNanos - lastPoll) >= KEYGUARD_POLL_INTERVAL_NANOS) {
+                    lastKeyguardPollNanos = frameTimeNanos
+                    val lockedNow = runCatching { keyguardLockedProvider() }.getOrDefault(false)
+                    if (!lockedNow) {
+                        signal.keyguardLocked(false)
+                    }
+                }
+            }
             signal.sampleAt(frameTimeNanos, lockScratch)
         } else {
             lockScratch[0] = 1f
@@ -369,5 +389,6 @@ class VitroEngine(
         private const val TAG = "VitroEngine"
         private const val REDRAW_TIMEOUT_MS: Long = 250L
         private const val DETACH_TIMEOUT_MS: Long = 1_000L
+        private const val KEYGUARD_POLL_INTERVAL_NANOS: Long = 75_000_000L
     }
 }

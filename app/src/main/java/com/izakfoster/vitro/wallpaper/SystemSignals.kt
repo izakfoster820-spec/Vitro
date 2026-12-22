@@ -60,7 +60,7 @@ class SystemSignals(
                     appContext,
                     screenReceiver,
                     filter,
-                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                    ContextCompat.RECEIVER_EXPORTED,
                 )
                 screenReceiverRegistered = true
             } catch (_: Throwable) {
