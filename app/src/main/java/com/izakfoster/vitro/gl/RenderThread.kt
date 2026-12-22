@@ -35,6 +35,7 @@ data class RenderConfig(
     val paramValues: Map<String, ParamValue> = emptyMap(),
     val postOverride: PostSpec? = null,
     val effectiveTier: TierProfile = TierProfile.BALANCED,
+    val configRevision: Long = 0L,
 )
 
 data class FrameStats(
@@ -51,6 +52,8 @@ data class FrameStats(
     val programCompileCount: Int = 0,
     val framesRendered: Long = 0L,
     val glErrorCount: Int = 0,
+    val appliedConfigRevision: Long = 0L,
+    val activePackageId: String? = null,
 )
 
 /**
@@ -107,6 +110,7 @@ class RenderThread(
     private var lastErrorMessage: String? = null
     private var contextGeneration: Int = 0
     private var framesRendered: Long = 0L
+    private var appliedConfigRevision: Long = 0L
 
     // uTime clock (B6: counts visible seconds; wraps at invisibility >= 3600s, hard wrap 14400s)
     private var visibleTimeSec: Float = 0f
@@ -398,6 +402,7 @@ class RenderThread(
             }
             renderState = RenderState.SAFE_MODE
             lastErrorMessage = null
+            appliedConfigRevision = cfg.configRevision
             publishStats()
             return
         }
@@ -407,6 +412,7 @@ class RenderThread(
             val gen = ++packageLoadGeneration
             if (targetPkg.textures.isEmpty()) {
                 loadPackageOnGlThread(targetPkg, preDecoded = null)
+                appliedConfigRevision = cfg.configRevision
             } else {
                 val maxTexSize = glCaps?.maxTextureSize ?: 4096
                 decodeExecutor.execute {
@@ -418,7 +424,7 @@ class RenderThread(
                             handler.sendMessage(
                                 handler.obtainMessage(
                                     MSG_TEXTURES_DECODED,
-                                    DecodedPackagePayload(gen, targetPkg, decoded, null),
+                                    DecodedPackagePayload(gen, cfg.configRevision, targetPkg, decoded, null),
                                 ),
                             )
                         }
@@ -429,6 +435,7 @@ class RenderThread(
                                     MSG_TEXTURES_DECODED,
                                     DecodedPackagePayload(
                                         gen,
+                                        cfg.configRevision,
                                         targetPkg,
                                         null,
                                         t.message ?: "Texture decode failed",
@@ -439,6 +446,12 @@ class RenderThread(
                     }
                 }
             }
+        } else {
+            if (targetPkg == loadedPackage && renderState == RenderState.ERROR) {
+                renderState = RenderState.OK
+                lastErrorMessage = null
+            }
+            appliedConfigRevision = cfg.configRevision
         }
         publishStats()
     }
@@ -449,10 +462,12 @@ class RenderThread(
             pendingOrLoadedPackage = loadedPackage
             renderState = RenderState.ERROR
             lastErrorMessage = payload.error
+            appliedConfigRevision = payload.configRevision
             publishStats()
             return
         }
         loadPackageOnGlThread(payload.pkg, payload.decoded)
+        appliedConfigRevision = payload.configRevision
         publishStats()
     }
 
@@ -738,6 +753,8 @@ class RenderThread(
             programCompileCount = renderer.programCompileCount,
             framesRendered = framesRendered,
             glErrorCount = renderer.glErrorCount,
+            appliedConfigRevision = appliedConfigRevision,
+            activePackageId = loadedPackage?.id,
         )
     }
 
@@ -749,6 +766,7 @@ class RenderThread(
 
     private class DecodedPackagePayload(
         val generation: Long,
+        val configRevision: Long,
         val pkg: LoadedPackage,
         val decoded: List<DecodedTexture>?,
         val error: String?,

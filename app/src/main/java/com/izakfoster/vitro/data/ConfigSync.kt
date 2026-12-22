@@ -371,6 +371,10 @@ class ConfigSync(
 
     fun checkGateOpen(): Boolean = coordinator.checkGateOpen()
 
+    fun markApplied(activeRevision: Long? = null, settingsRevision: Long? = null) {
+        coordinator.markApplied(activeRevision = activeRevision, settingsRevision = settingsRevision)
+    }
+
     override fun close() {
         synchronized(lifecycleLock) {
             coordinator.close()

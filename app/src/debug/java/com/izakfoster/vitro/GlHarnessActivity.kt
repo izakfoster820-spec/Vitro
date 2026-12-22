@@ -1,5 +1,10 @@
 package com.izakfoster.vitro
 
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Intent
+import android.app.WallpaperManager
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -18,28 +23,40 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.izakfoster.vitro.core.VitroPaths
+import com.izakfoster.vitro.data.ActiveConfig
+import com.izakfoster.vitro.data.ActiveConfigStore
+import com.izakfoster.vitro.data.WallpaperStatusStore
 import com.izakfoster.vitro.gl.DefaultGlCapsProvider
 import com.izakfoster.vitro.gl.FrameStats
 import com.izakfoster.vitro.gl.RenderConfig
 import com.izakfoster.vitro.gl.RenderThread
 import com.izakfoster.vitro.gl.TierProfile
+import com.izakfoster.vitro.pkg.PackageStore
 import com.izakfoster.vitro.pkg.model.BloomSpec
 import com.izakfoster.vitro.pkg.model.LoadedPackage
 import com.izakfoster.vitro.pkg.model.PostSpec
 import com.izakfoster.vitro.pkg.model.TonemapMode
+import com.izakfoster.vitro.wallpaper.VitroWallpaperService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
+import java.util.UUID
 
 /**
  * Debug-only GL harness for verifying RenderThread, HDR bloom, tier switches,
- * pacing, and debug GL error sweeps on physical devices (Strike 1).
+ * pacing, live wallpaper picker launch, and debug GL error sweeps on physical devices (Strikes 1 & 3B).
  *
  * Lives strictly under `app/src/debug/` so zero harness code enters release builds.
  */
+@SuppressLint("SetTextI18n")
 class GlHarnessActivity : ComponentActivity(), SurfaceHolder.Callback2 {
 
     private lateinit var renderThread: RenderThread
     private lateinit var statsView: TextView
+    private lateinit var wallpaperStatusView: TextView
     private val tierButtons = LinkedHashMap<TierProfile, Button>()
 
     private var currentTier: TierProfile = TierProfile.BALANCED
@@ -128,6 +145,54 @@ class GlHarnessActivity : ComponentActivity(), SurfaceHolder.Callback2 {
             ),
         )
 
+        val wallpaperRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 8, 0, 0)
+        }
+        val installReloadBtn = Button(this).apply {
+            text = "Install hello-vitro & Reload"
+            isAllCaps = false
+            setOnClickListener { installHelloVitroAndReload() }
+        }
+        val pickerBtn = Button(this).apply {
+            text = "Open Live Wallpaper Picker"
+            isAllCaps = false
+            setOnClickListener { openLiveWallpaperPicker() }
+        }
+        wallpaperRow.addView(
+            installReloadBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        wallpaperRow.addView(
+            pickerBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        overlay.addView(
+            wallpaperRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        wallpaperStatusView = TextView(this).apply {
+            setTextColor(0xFFE4E4E7.toInt())
+            setBackgroundColor(0x9909090B.toInt())
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            setPadding(24, 12, 24, 12)
+            text = "Wallpaper: ready"
+        }
+        overlay.addView(
+            wallpaperStatusView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = 8
+            },
+        )
+
         root.addView(
             overlay,
             FrameLayout.LayoutParams(
@@ -203,6 +268,58 @@ class GlHarnessActivity : ComponentActivity(), SurfaceHolder.Callback2 {
         updateTierButtonStates()
     }
 
+    private fun installHelloVitroAndReload() {
+        lifecycleScope.launch {
+            val resultText = withContext(Dispatchers.IO) {
+                runCatching {
+                    val paths = VitroPaths(filesDir, cacheDir)
+                    val packageStore = PackageStore(paths)
+                    val stagingDir = paths.stagingDir(UUID.randomUUID().toString())
+                    try {
+                        stagingDir.mkdirs()
+                        File(stagingDir, "manifest.json").writeText(DEBUG_HELLO_MANIFEST, Charsets.UTF_8)
+                        File(stagingDir, "scene.frag").writeText(HARNESS_HDR_SHADER, Charsets.UTF_8)
+                        packageStore.installFromStaging(
+                            stagingDir = stagingDir,
+                            id = DEBUG_HELLO_PACKAGE_ID,
+                            replaceExisting = true,
+                        )
+                    } catch (t: Throwable) {
+                        stagingDir.deleteRecursively()
+                        throw t
+                    }
+                    val activeStore = ActiveConfigStore.withBroadcast(this@GlHarnessActivity, paths)
+                    val written = activeStore.write(ActiveConfig(packageId = DEBUG_HELLO_PACKAGE_ID))
+                    val status = WallpaperStatusStore(paths).read()
+                    val statusSummary = if (status == null) {
+                        "pending"
+                    } else {
+                        "${status.state.name} rev=${status.appliedRevision} pkg=${status.packageId}"
+                    }
+                    "Installed $DEBUG_HELLO_PACKAGE_ID | wrote rev=${written.revision} | status=$statusSummary"
+                }.getOrElse { t ->
+                    "Install/reload failed: ${t.message ?: t::class.java.simpleName}"
+                }
+            }
+            wallpaperStatusView.text = resultText
+        }
+    }
+
+    private fun openLiveWallpaperPicker() {
+        val component = ComponentName(this, VitroWallpaperService::class.java)
+        val directIntent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+            .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, component)
+        try {
+            startActivity(directIntent)
+        } catch (_: ActivityNotFoundException) {
+            runCatching {
+                startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
+            }.onFailure { t ->
+                wallpaperStatusView.text = "Wallpaper picker unavailable: ${t.message ?: t::class.java.simpleName}"
+            }
+        }
+    }
+
     private fun updateTierButtonStates() {
         for ((tier, button) in tierButtons) {
             button.isEnabled = tier != currentTier
@@ -232,6 +349,24 @@ class GlHarnessActivity : ComponentActivity(), SurfaceHolder.Callback2 {
     }
 
     companion object {
+        private const val DEBUG_HELLO_PACKAGE_ID = "hello-vitro"
+        private const val DEBUG_HELLO_MANIFEST = """{
+  "schema": 1,
+  "id": "hello-vitro",
+  "name": "Hello Vitro (Debug)",
+  "version": "1.0.0",
+  "post": {
+    "exposure": 1.0,
+    "tonemap": "aces",
+    "bloom": {
+      "enabled": true,
+      "threshold": 1.0,
+      "knee": 0.5,
+      "intensity": 0.65,
+      "radius": 0.85
+    }
+  }
+}"""
         private const val HARNESS_HDR_SHADER: String = """#version 300 es
 precision highp float;
 precision highp int;

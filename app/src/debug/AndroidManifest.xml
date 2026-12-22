@@ -6,6 +6,11 @@
             android:name=".GlHarnessActivity"
             android:exported="true"
             android:label="Vitro GL Harness" />
+
+        <service
+            android:name=".wallpaper.WallpaperProcessSyncTestService"
+            android:exported="false"
+            android:process=":wallpaper" />
     </application>
 
 </manifest>
