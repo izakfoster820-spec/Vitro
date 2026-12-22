@@ -87,6 +87,10 @@ class GlValidator(
     private val clock: Clock = SystemClock,
 ) : ShaderValidator {
 
+    @Volatile
+    var lastGlRenderer: String? = null
+        private set
+
     override fun validate(
         manifest: Manifest,
         fragSource: String,
@@ -158,6 +162,7 @@ class GlValidator(
 
         try {
             val caps = GlCaps.queryCurrentContext()
+            lastGlRenderer = caps.renderer
 
             // 1. Compile and link against the fixed fullscreen-triangle vertex shader
             val program = when (val res = ShaderProgram.compile(fragSource)) {

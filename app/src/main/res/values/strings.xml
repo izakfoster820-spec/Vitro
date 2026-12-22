@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">Vitro</string>
     <string name="library_title">Library</string>
-    <string name="library_empty_message">No shader packages installed yet.</string>
+    <string name="library_empty_message">A .vtr file packages a fragment shader, manifest, and optional textures for your live wallpaper.</string>
+    <string name="settings_title">Settings</string>
     <string name="wallpaper_description">Real-time OpenGL ES 3.0 shader wallpapers</string>
 </resources>

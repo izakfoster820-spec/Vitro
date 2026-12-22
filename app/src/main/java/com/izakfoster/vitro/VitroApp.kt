@@ -2,7 +2,36 @@ package com.izakfoster.vitro
 
 import android.app.Application
 import com.izakfoster.vitro.core.VitroPaths
+import com.izakfoster.vitro.data.ActiveConfigStore
+import com.izakfoster.vitro.data.PresetStore
+import com.izakfoster.vitro.data.SettingsStore
+import com.izakfoster.vitro.data.WallpaperStatusStore
+import com.izakfoster.vitro.pkg.GlValidator
+import com.izakfoster.vitro.pkg.PackageImporter
 import com.izakfoster.vitro.pkg.PackageStore
+import com.izakfoster.vitro.signals.PowerGovernor
+import com.izakfoster.vitro.ui.common.ThumbnailCache
+
+/**
+ * Hand-written, lazy UI-process-only dependency container (zero Hilt/Koin per §1.3).
+ * Never access from the `:wallpaper` process.
+ */
+class AppGraph(app: Application) {
+    val paths: VitroPaths = VitroPaths(app.filesDir, app.cacheDir)
+    val packageStore: PackageStore = PackageStore(paths)
+    val glValidator: GlValidator = GlValidator()
+    val packageImporter: PackageImporter = PackageImporter(
+        paths = paths,
+        store = packageStore,
+        shaderValidator = glValidator,
+    )
+    val presetStore: PresetStore = PresetStore(paths)
+    val settingsStore: SettingsStore = SettingsStore.withBroadcast(app, paths)
+    val activeConfigStore: ActiveConfigStore = ActiveConfigStore.withBroadcast(app, paths)
+    val wallpaperStatusStore: WallpaperStatusStore = WallpaperStatusStore(paths = paths)
+    val powerGovernor: PowerGovernor = PowerGovernor()
+    val thumbnailCache: ThumbnailCache = ThumbnailCache()
+}
 
 /**
  * Minimal, lazy Application entry point shared by the UI process and the
@@ -13,6 +42,11 @@ class VitroApp : Application() {
 
     val isMainProcess: Boolean by lazy {
         getProcessName() == packageName
+    }
+
+    val appGraph: AppGraph by lazy {
+        check(isMainProcess) { "AppGraph is UI-process-only and must not be accessed in :wallpaper." }
+        AppGraph(this)
     }
 
     override fun onCreate() {
