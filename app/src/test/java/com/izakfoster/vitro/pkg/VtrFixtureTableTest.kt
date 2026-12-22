@@ -280,6 +280,36 @@ void main() { fragColor = vec4(1.0); otherOut = vec4(0.0); }
 """
         assertEquals("E504", (ShaderSourceRules.validate(commaOut.toByteArray()) as SourceValidationResult.Invalid).error.code)
 
+        // Missing fragment output -> E504
+        val missingOut = """#version 300 es
+precision highp float;
+void main() { }
+"""
+        assertEquals("E504", (ShaderSourceRules.validate(missingOut.toByteArray()) as SourceValidationResult.Invalid).error.code)
+
+        // Wrong fragment output name -> E504
+        val wrongNameOut = """#version 300 es
+precision highp float;
+out vec4 otherColor;
+void main() { otherColor = vec4(1.0); }
+"""
+        assertEquals("E504", (ShaderSourceRules.validate(wrongNameOut.toByteArray()) as SourceValidationResult.Invalid).error.code)
+
+        // Non-zero explicit layout(location = 1) -> E504
+        val wrongLocationOut = """#version 300 es
+precision highp float;
+layout(location = 1) out vec4 fragColor;
+void main() { fragColor = vec4(1.0); }
+"""
+        assertEquals("E504", (ShaderSourceRules.validate(wrongLocationOut.toByteArray()) as SourceValidationResult.Invalid).error.code)
+
+        // GlValidator bypasses glGetFragDataLocation ONLY for Android Emulator OpenGL ES Translator
+        assertTrue(GlValidator.shouldSkipFragDataLocationQuery("Android Emulator OpenGL ES Translator (Google SwiftShader)"))
+        assertTrue(!GlValidator.shouldSkipFragDataLocationQuery("Adreno (TM) 750"))
+        assertTrue(!GlValidator.shouldSkipFragDataLocationQuery("Mali-G720-Immortalis MC12"))
+        assertTrue(!GlValidator.shouldSkipFragDataLocationQuery("PowerVR Rogue GE8320"))
+        assertTrue(!GlValidator.shouldSkipFragDataLocationQuery("Google SwiftShader"))
+
         // Comments, function `out` params, `inout`, and identifiers containing `out` MUST PASS
         val trickyValid = """#version 300 es
 precision highp float;

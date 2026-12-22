@@ -29,7 +29,8 @@ object ShaderSourceRules {
 
     private val VERSION_DIRECTIVE_REGEX = Regex("^\\s*#\\s*version\\b")
     private val EXTENSION_DIRECTIVE_REGEX = Regex("^\\s*#\\s*extension\\b")
-    private val LAYOUT_PREFIX_REGEX = Regex("\\blayout\\s*\\([^)]*\\)")
+    private val LAYOUT_PREFIX_REGEX = Regex("\\blayout\\s*\\(([^)]*)\\)")
+    private val LAYOUT_LOCATION_REGEX = Regex("\\blocation\\s*=\\s*(-?\\d+)")
     private val IDENT_WORD_REGEX = Regex("\\b[A-Za-z_][A-Za-z0-9_]*\\b")
 
     private val NON_TYPE_QUALIFIERS = setOf(
@@ -131,8 +132,18 @@ object ShaderSourceRules {
             lineIndex++
         }
 
-        // Guardrail #2: Static multi-output check for fragment `out` variables (E504).
+        // Guardrail #2: Verify fragment outputs statically (exactly one `fragColor` at location 0 -> E504).
         val outputs = findFragmentOutputDeclarations(stripped)
+        if (outputs.isEmpty()) {
+            return SourceValidationResult.Invalid(
+                ImportError(
+                    code = "E504",
+                    stage = Stage.REFLECT,
+                    message = "scene.frag must declare 'out vec4 fragColor;' at location 0.",
+                    file = "scene.frag",
+                ),
+            )
+        }
         if (outputs.size > 1) {
             val extra = outputs[1]
             return SourceValidationResult.Invalid(
@@ -146,6 +157,31 @@ object ShaderSourceRules {
                 ),
             )
         }
+        val singleOutput = outputs[0]
+        if (singleOutput.name != "fragColor") {
+            return SourceValidationResult.Invalid(
+                ImportError(
+                    code = "E504",
+                    stage = Stage.REFLECT,
+                    message = "Fragment output must be named 'fragColor', found '${singleOutput.name}'.",
+                    file = "scene.frag",
+                    line = singleOutput.line,
+                    excerpt = SourceExcerpt.around(source, singleOutput.line),
+                ),
+            )
+        }
+        if (singleOutput.layoutLocation != null && singleOutput.layoutLocation != 0) {
+            return SourceValidationResult.Invalid(
+                ImportError(
+                    code = "E504",
+                    stage = Stage.REFLECT,
+                    message = "Fragment output 'fragColor' must be bound to location 0 (found location ${singleOutput.layoutLocation}).",
+                    file = "scene.frag",
+                    line = singleOutput.line,
+                    excerpt = SourceExcerpt.around(source, singleOutput.line),
+                ),
+            )
+        }
 
         return SourceValidationResult.Valid(source)
     }
@@ -153,6 +189,7 @@ object ShaderSourceRules {
     internal data class FragmentOutputDecl(
         val name: String,
         val line: Int,
+        val layoutLocation: Int? = null,
     )
 
     /**
@@ -276,6 +313,14 @@ object ShaderSourceRules {
         val trimmed = statement.trim()
         if (trimmed.isEmpty()) return
 
+        var layoutLocation: Int? = null
+        for (layoutMatch in LAYOUT_PREFIX_REGEX.findAll(trimmed)) {
+            val locMatch = LAYOUT_LOCATION_REGEX.find(layoutMatch.groupValues[1])
+            if (locMatch != null) {
+                layoutLocation = locMatch.groupValues[1].toIntOrNull()
+            }
+        }
+
         // Strip `layout(...)` qualifiers; any remaining `(` means a function prototype, not an output var.
         val withoutLayout = LAYOUT_PREFIX_REGEX.replace(trimmed, " ").trim()
         if (withoutLayout.contains('(')) return
@@ -294,12 +339,12 @@ object ShaderSourceRules {
         }
         // `idx` is the type token (e.g. vec4); `idx + 1` is the variable identifier.
         if (idx + 1 < firstWords.size) {
-            outDecls.add(FragmentOutputDecl(name = firstWords[idx + 1], line = line))
+            outDecls.add(FragmentOutputDecl(name = firstWords[idx + 1], line = line, layoutLocation = layoutLocation))
         }
         for (p in 1 until commaParts.size) {
             val extraName = IDENT_WORD_REGEX.find(commaParts[p].substringBefore('='))?.value
             if (extraName != null) {
-                outDecls.add(FragmentOutputDecl(name = extraName, line = line))
+                outDecls.add(FragmentOutputDecl(name = extraName, line = line, layoutLocation = layoutLocation))
             }
         }
     }

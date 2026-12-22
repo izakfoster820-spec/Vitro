@@ -86,7 +86,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: adb logcat -c && (adb logcat -v time TestRunner:I VitroDiag:I AndroidRuntime:E DEBUG:F libc:F EGL_emulation:W *:S > /tmp/logcat.txt &) && (./gradlew connectedDebugAndroidTest --info || (echo "=== LOGCAT TAIL ==="; tail -n 120 /tmp/logcat.txt; echo "=== ADB ==="; adb devices -l; exit 1))
+          script: ./gradlew connectedDebugAndroidTest
 
       - name: Upload instrumented test reports
         if: always()

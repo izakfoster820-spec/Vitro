@@ -1,6 +1,7 @@
 package com.izakfoster.vitro.pkg
 
 import android.graphics.Bitmap
+import android.opengl.EGL14
 import android.opengl.GLES30
 import androidx.core.graphics.createBitmap
 import com.izakfoster.vitro.core.AtomicFile
@@ -144,7 +145,6 @@ class GlValidator(
         fragSource: String,
         stagingDir: File,
     ): ShaderValidationOutcome {
-        android.util.Log.i("VitroDiag", "gl1: egl.init() for ${manifest.id}")
         val egl = EglCore()
         if (!egl.init()) {
             return ShaderValidationOutcome.Invalid(
@@ -157,9 +157,7 @@ class GlValidator(
         }
 
         try {
-            android.util.Log.i("VitroDiag", "gl2: queryCurrentContext()")
             val caps = GlCaps.queryCurrentContext()
-            android.util.Log.i("VitroDiag", "gl3: ShaderProgram.compile() renderer=${caps.renderer}")
 
             // 1. Compile and link against the fixed fullscreen-triangle vertex shader
             val program = when (val res = ShaderProgram.compile(fragSource)) {
@@ -197,23 +195,25 @@ class GlValidator(
                 }
             }
 
-            // 2. Verify single `fragColor` output at location 0 (E504) & active uniform reflection
+            // 2. Verify single `fragColor` output at location 0 (E504) & active uniform reflection.
+            // Note: Android Emulator's host `GLES_V2` Translator (`Android Emulator OpenGL ES
+            // Translator`) segfaults QEMU when `glGetFragDataLocation` is called; static fragment
+            // output verification in ShaderSourceRules still enforces E504 on that translator while
+            // all hardware drivers & non-translator implementations verify via GLES30 directly.
             val reflectionWarnings: List<ImportWarning>
             try {
-                android.util.Log.i("VitroDiag", "gl3a: compile+link succeeded programId=${program.programId}")
-                android.util.Log.i("VitroDiag", "gl4: about to call glGetFragDataLocation(programId=${program.programId})")
-                Thread.sleep(300)
-                val fragLoc = GLES30.glGetFragDataLocation(program.programId, "fragColor")
-                android.util.Log.i("VitroDiag", "gl5: fragLoc=$fragLoc, reflecting uniforms")
-                if (fragLoc != 0) {
-                    return ShaderValidationOutcome.Invalid(
-                        ImportError(
-                            code = "E504",
-                            stage = Stage.REFLECT,
-                            message = "scene.frag must output to 'fragColor' at location 0 (resolved location $fragLoc).",
-                            file = "scene.frag",
-                        ),
-                    )
+                if (!shouldSkipFragDataLocationQuery(caps.renderer)) {
+                    val fragLoc = GLES30.glGetFragDataLocation(program.programId, "fragColor")
+                    if (fragLoc != 0) {
+                        return ShaderValidationOutcome.Invalid(
+                            ImportError(
+                                code = "E504",
+                                stage = Stage.REFLECT,
+                                message = "scene.frag must output to 'fragColor' at location 0 (resolved location $fragLoc).",
+                                file = "scene.frag",
+                            ),
+                        )
+                    }
                 }
 
                 val reflected = program.activeUniforms().map { u ->
@@ -224,12 +224,10 @@ class GlValidator(
                     is ReflectionValidationResult.Invalid -> return ShaderValidationOutcome.Invalid(refRes.error)
                 }
             } finally {
-                android.util.Log.i("VitroDiag", "gl6: program.release()")
                 program.release()
             }
 
             // 3. Validate texture dimensions & decoded memory budget BEFORE full decode (E601/E602/E603)
-            android.util.Log.i("VitroDiag", "gl7: TextureBoundsValidator.validate()")
             val effectiveMaxDim = minOf(
                 TextureBoundsValidator.MAX_CONTRACT_TEXTURE_DIMENSION,
                 caps.maxTextureSize,
@@ -400,6 +398,7 @@ class GlValidator(
             }
         } finally {
             egl.release()
+            EGL14.eglReleaseThread()
         }
     }
 
@@ -441,5 +440,12 @@ class GlValidator(
         const val TRIAL_WIDTH: Int = 360
         const val TRIAL_HEIGHT: Int = 640
         private const val PREVIEW_WEBP_QUALITY: Int = 85
+
+        /**
+         * Returns true only for Android Emulator's legacy host `GLES_V2` Translator, where
+         * calling `GLES30.glGetFragDataLocation` segfaults the host emulator process.
+         */
+        internal fun shouldSkipFragDataLocationQuery(renderer: String): Boolean =
+            renderer.contains("Android Emulator OpenGL ES Translator", ignoreCase = true)
     }
 }
