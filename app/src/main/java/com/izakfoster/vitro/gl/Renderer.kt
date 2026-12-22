@@ -1,0 +1,282 @@
+package com.izakfoster.vitro.gl
+
+import android.opengl.GLES30
+import android.util.Log
+import com.izakfoster.vitro.BuildConfig
+import com.izakfoster.vitro.pkg.model.LoadedPackage
+import com.izakfoster.vitro.pkg.model.ParamValue
+import com.izakfoster.vitro.pkg.model.PostSpec
+import com.izakfoster.vitro.signals.UniformInputs
+
+/**
+ * Single-threaded OpenGL ES 3.0 frame renderer (§1.3, §3.5, §3.7).
+ *
+ * Owns no threads or EGL context; all methods must be invoked on the thread where the
+ * [EglCore] context is current. [init] is idempotent and rebuilds all GL resources from
+ * scratch after context loss.
+ */
+class Renderer {
+
+    sealed interface LoadResult {
+        data object Success : LoadResult
+        data class Error(val stage: String, val message: String) : LoadResult
+    }
+
+    private class LoadedScene(
+        val packageId: String,
+        val program: SceneProgram,
+        val textures: List<UploadedTexture>,
+        val defaultPost: PostSpec,
+    ) {
+        fun release() {
+            program.release()
+            TextureLoader.deleteAll(textures)
+        }
+    }
+
+    private var glCaps: GlCaps? = null
+    private var safePass: SafePass? = null
+    private var hdrTargets: HdrTargets? = null
+    private var bloomPass: BloomPass? = null
+    private var compositePass: CompositePass? = null
+    private var activeScene: LoadedScene? = null
+
+    private var surfaceWidth: Int = 0
+    private var surfaceHeight: Int = 0
+
+    var isInitialized: Boolean = false
+        private set
+
+    var isSafeMode: Boolean = true
+        private set
+
+    var programCompileCount: Int = 0
+        private set
+
+    var glErrorCount: Int = 0
+        private set
+
+    val activeHdrFormat: HdrFormat
+        get() = hdrTargets?.activeFormat ?: glCaps?.hdrFormat ?: HdrFormat.RGBA8
+
+    val sceneWidth: Int
+        get() = hdrTargets?.sceneTarget?.width ?: 0
+
+    val sceneHeight: Int
+        get() = hdrTargets?.sceneTarget?.height ?: 0
+
+    /**
+     * Initializes or re-initializes all engine GL passes for the current context.
+     * Idempotent across context-loss recovery (§3.7).
+     */
+    fun init(caps: GlCaps) {
+        release()
+        glCaps = caps
+
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDisable(GLES30.GL_STENCIL_TEST)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glDisable(GLES30.GL_DITHER)
+
+        safePass = SafePass.create()
+        hdrTargets = HdrTargets(caps.hdrFormat)
+        bloomPass = BloomPass.create()
+        compositePass = CompositePass.create()
+        isSafeMode = true
+        isInitialized = true
+
+        checkGlError("Renderer.init")
+    }
+
+    /**
+     * Compiles and uploads [pkg] while keeping the previously active scene intact until the
+     * swap succeeds, preventing black flashes on package switch or compile errors (§3.8).
+     */
+    fun loadPackage(
+        pkg: LoadedPackage,
+        preDecodedTextures: List<DecodedTexture>? = null,
+    ): LoadResult {
+        if (!isInitialized) {
+            return LoadResult.Error("INIT", "Renderer is not initialized")
+        }
+        val caps = glCaps ?: return LoadResult.Error("INIT", "Missing GlCaps")
+
+        val compiled = when (val res = SceneProgram.compile(pkg.fragSource)) {
+            is SceneProgram.Result.Success -> res.sceneProgram
+            is SceneProgram.Result.Error -> {
+                checkGlError("loadPackage.compileError")
+                return LoadResult.Error(res.stage, res.log)
+            }
+        }
+
+        val uploaded = ArrayList<UploadedTexture>(pkg.textures.size)
+        try {
+            if (preDecodedTextures != null) {
+                for (decoded in preDecodedTextures) {
+                    uploaded.add(TextureLoader.upload(decoded))
+                }
+            } else {
+                for (tex in pkg.textures) {
+                    uploaded.add(TextureLoader.loadAndUpload(tex, caps.maxTextureSize))
+                }
+            }
+        } catch (t: Throwable) {
+            compiled.release()
+            TextureLoader.deleteAll(uploaded)
+            checkGlError("loadPackage.textureError")
+            return LoadResult.Error("TEXTURE", t.message ?: "Texture upload failed")
+        }
+
+        val newScene = LoadedScene(
+            packageId = pkg.id,
+            program = compiled,
+            textures = uploaded,
+            defaultPost = pkg.post,
+        )
+        val oldScene = activeScene
+        activeScene = newScene
+        oldScene?.release()
+
+        programCompileCount++
+        isSafeMode = false
+        checkGlError("loadPackage.success")
+        return LoadResult.Success
+    }
+
+    fun enterSafeMode() {
+        isSafeMode = true
+    }
+
+    fun clearPackage() {
+        activeScene?.release()
+        activeScene = null
+        isSafeMode = true
+    }
+
+    fun onSurfaceResized(width: Int, height: Int, tier: TierProfile) {
+        surfaceWidth = width.coerceAtLeast(0)
+        surfaceHeight = height.coerceAtLeast(0)
+        if (!isInitialized || surfaceWidth <= 0 || surfaceHeight <= 0) return
+        if (!isSafeMode && activeScene != null) {
+            hdrTargets?.ensureAllocated(surfaceWidth, surfaceHeight, tier)
+            checkGlError("onSurfaceResized")
+        }
+    }
+
+    /**
+     * Releases offscreen FBO memory while keeping programs and textures warm (B10).
+     * FBOs are lazily reallocated on the next rendered frame.
+     */
+    fun trimMemory() {
+        hdrTargets?.release()
+        checkGlError("trimMemory")
+    }
+
+    fun renderFrame(
+        timeSec: Float,
+        inputs: UniformInputs,
+        paramValues: Map<String, ParamValue>,
+        postOverride: PostSpec?,
+        tier: TierProfile,
+    ) {
+        if (!isInitialized || surfaceWidth <= 0 || surfaceHeight <= 0) return
+
+        val scene = activeScene
+        val targets = hdrTargets
+        val bloom = bloomPass
+        val composite = compositePass
+
+        if (isSafeMode || scene == null || targets == null || bloom == null || composite == null) {
+            safePass?.draw(surfaceWidth, surfaceHeight)
+            checkGlError("renderFrame.safe")
+            return
+        }
+
+        if (!targets.ensureAllocated(surfaceWidth, surfaceHeight, tier)) {
+            safePass?.draw(surfaceWidth, surfaceHeight)
+            checkGlError("renderFrame.fboFallback")
+            return
+        }
+
+        val sceneTarget = targets.sceneTarget ?: run {
+            safePass?.draw(surfaceWidth, surfaceHeight)
+            return
+        }
+        val post = postOverride ?: scene.defaultPost
+
+        // Pass 1: Scene -> HDR target at tier-scaled resolution
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneTarget.fboId)
+        GLES30.glViewport(0, 0, sceneTarget.width, sceneTarget.height)
+        scene.program.bind(
+            timeSec = timeSec,
+            sceneWidth = sceneTarget.width,
+            sceneHeight = sceneTarget.height,
+            inputs = inputs,
+            quality = tier.uQuality,
+            paramValues = paramValues,
+            textures = scene.textures,
+        )
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+
+        for (unit in scene.textures.indices) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        }
+
+        // Passes 2..4: Dual-Kawase bloom (skipped entirely when disabled or intensity == 0)
+        val bloomTextureId = bloom.execute(targets, post.bloom)
+
+        // Pass 5: Native-resolution composite -> default framebuffer
+        composite.execute(
+            surfaceWidth = surfaceWidth,
+            surfaceHeight = surfaceHeight,
+            sceneTextureId = sceneTarget.textureId,
+            bloomTextureId = bloomTextureId,
+            post = post,
+        )
+
+        // Pass 6: Invalidate intermediate FBO attachments (GL_COLOR_ATTACHMENT0 only)
+        targets.invalidate(sceneTarget)
+        if (bloomTextureId != 0) {
+            val finalBloomTarget = targets.bloomUpTargets.firstOrNull()
+                ?: targets.bloomDownTargets.firstOrNull()
+            if (finalBloomTarget != null) {
+                targets.invalidate(finalBloomTarget)
+            }
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+
+        checkGlError("renderFrame")
+    }
+
+    fun release() {
+        activeScene?.release()
+        activeScene = null
+        hdrTargets?.release()
+        hdrTargets = null
+        bloomPass?.release()
+        bloomPass = null
+        compositePass?.release()
+        compositePass = null
+        safePass?.release()
+        safePass = null
+        glCaps = null
+        isInitialized = false
+        isSafeMode = true
+    }
+
+    private fun checkGlError(tag: String) {
+        if (!BuildConfig.DEBUG) return
+        var err = GLES30.glGetError()
+        while (err != GLES30.GL_NO_ERROR) {
+            glErrorCount++
+            Log.e(TAG, "GL error 0x${err.toString(16)} at $tag")
+            err = GLES30.glGetError()
+        }
+    }
+
+    companion object {
+        private const val TAG = "VitroRenderer"
+    }
+}
