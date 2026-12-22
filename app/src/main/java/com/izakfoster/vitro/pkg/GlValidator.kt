@@ -144,6 +144,7 @@ class GlValidator(
         fragSource: String,
         stagingDir: File,
     ): ShaderValidationOutcome {
+        android.util.Log.i("VitroDiag", "gl1: egl.init() for ${manifest.id}")
         val egl = EglCore()
         if (!egl.init()) {
             return ShaderValidationOutcome.Invalid(
@@ -156,7 +157,9 @@ class GlValidator(
         }
 
         try {
+            android.util.Log.i("VitroDiag", "gl2: queryCurrentContext()")
             val caps = GlCaps.queryCurrentContext()
+            android.util.Log.i("VitroDiag", "gl3: ShaderProgram.compile() renderer=${caps.renderer}")
 
             // 1. Compile and link against the fixed fullscreen-triangle vertex shader
             val program = when (val res = ShaderProgram.compile(fragSource)) {
@@ -197,7 +200,9 @@ class GlValidator(
             // 2. Verify single `fragColor` output at location 0 (E504) & active uniform reflection
             val reflectionWarnings: List<ImportWarning>
             try {
+                android.util.Log.i("VitroDiag", "gl4: glGetFragDataLocation(programId=${program.programId})")
                 val fragLoc = GLES30.glGetFragDataLocation(program.programId, "fragColor")
+                android.util.Log.i("VitroDiag", "gl5: fragLoc=$fragLoc, reflecting uniforms")
                 if (fragLoc != 0) {
                     return ShaderValidationOutcome.Invalid(
                         ImportError(
@@ -217,10 +222,12 @@ class GlValidator(
                     is ReflectionValidationResult.Invalid -> return ShaderValidationOutcome.Invalid(refRes.error)
                 }
             } finally {
+                android.util.Log.i("VitroDiag", "gl6: program.release()")
                 program.release()
             }
 
             // 3. Validate texture dimensions & decoded memory budget BEFORE full decode (E601/E602/E603)
+            android.util.Log.i("VitroDiag", "gl7: TextureBoundsValidator.validate()")
             val effectiveMaxDim = minOf(
                 TextureBoundsValidator.MAX_CONTRACT_TEXTURE_DIMENSION,
                 caps.maxTextureSize,
