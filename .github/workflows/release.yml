@@ -1,0 +1,140 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Sign & Publish Release APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Test, lint, and build release APK
+        run: ./gradlew testDebugUnitTest lintDebug assembleRelease
+
+      - name: Verify release APK policy (zero .vtr, no unexpected .so, zero SharedPreferences)
+        run: |
+          RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          test -f "$RELEASE_APK"
+          if unzip -l "$RELEASE_APK" | grep -i '\.vtr$'; then
+            echo "ERROR: Release APK must not bundle .vtr packages."
+            exit 1
+          fi
+          if unzip -l "$RELEASE_APK" | grep -i '\.so$' | grep -v 'libandroidx\.graphics\.path\.so$'; then
+            echo "ERROR: $RELEASE_APK contains unexpected native .so libraries."
+            exit 1
+          fi
+          if grep -rnE 'getSharedPreferences|SharedPreferences|MODE_MULTI_PROCESS' app/src/main | grep -vE ':[0-9]+:[[:space:]]*(//|\*|/\*)'; then
+            echo "ERROR: SharedPreferences and MODE_MULTI_PROCESS are forbidden in Vitro."
+            exit 1
+          fi
+
+      - name: Verify 16 KB page alignment with zipalign
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          BUILD_TOOLS="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          test -x "$BUILD_TOOLS/zipalign"
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 app/build/outputs/apk/release/app-release-unsigned.apk
+
+      - name: Sign release APK (if secrets configured) and generate SHA-256
+        id: package
+        env:
+          VITRO_KEYSTORE_B64: ${{ secrets.VITRO_KEYSTORE_B64 }}
+          VITRO_KEY_ALIAS: ${{ secrets.VITRO_KEY_ALIAS }}
+          VITRO_KEY_PASSWORD: ${{ secrets.VITRO_KEY_PASSWORD }}
+          VITRO_STORE_PASSWORD: ${{ secrets.VITRO_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          BUILD_TOOLS="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          OUT_DIR="$RUNNER_TEMP/vitro-release-out"
+          mkdir -p "$OUT_DIR"
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION_LABEL="$GITHUB_REF_NAME"
+          else
+            VERSION_LABEL="dryrun-${GITHUB_SHA::7}"
+          fi
+
+          if [[ -n "$VITRO_KEYSTORE_B64" && -n "$VITRO_KEY_ALIAS" && -n "$VITRO_KEY_PASSWORD" && -n "$VITRO_STORE_PASSWORD" ]]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/vitro-release.jks"
+            trap 'rm -f "$KEYSTORE_PATH"' EXIT
+            printf '%s' "$VITRO_KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_PATH"
+
+            APK_NAME="vitro-${VERSION_LABEL}.apk"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias "$VITRO_KEY_ALIAS" \
+              --ks-pass env:VITRO_STORE_PASSWORD \
+              --key-pass env:VITRO_KEY_PASSWORD \
+              --out "$OUT_DIR/$APK_NAME" \
+              "$UNSIGNED_APK"
+            "$BUILD_TOOLS/apksigner" verify "$OUT_DIR/$APK_NAME"
+            "$BUILD_TOOLS/zipalign" -c -P 16 4 "$OUT_DIR/$APK_NAME"
+            SIGNED="true"
+            echo "Signed release APK produced: $APK_NAME"
+          else
+            APK_NAME="vitro-${VERSION_LABEL}-unsigned.apk"
+            cp "$UNSIGNED_APK" "$OUT_DIR/$APK_NAME"
+            SIGNED="false"
+            echo "Keystore secrets not configured; falling back to unsigned release APK: $APK_NAME"
+          fi
+
+          (cd "$OUT_DIR" && sha256sum "$APK_NAME" > "${APK_NAME}.sha256")
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_path=$OUT_DIR/$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha_path=$OUT_DIR/${APK_NAME}.sha256" >> "$GITHUB_OUTPUT"
+          echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitro-release-apk
+          path: |
+            ${{ steps.package.outputs.apk_path }}
+            ${{ steps.package.outputs.sha_path }}
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APK_NAME: ${{ steps.package.outputs.apk_name }}
+          APK_PATH: ${{ steps.package.outputs.apk_path }}
+          SHA_PATH: ${{ steps.package.outputs.sha_path }}
+          SIGNED: ${{ steps.package.outputs.signed }}
+        run: |
+          set -euo pipefail
+          if [[ "$SIGNED" == "true" ]]; then
+            SIGN_NOTE="This APK is signed and verified with \`apksigner\` and aligned with \`zipalign -c -P 16 4\`."
+          else
+            SIGN_NOTE="This APK is **unsigned** because release keystore secrets were not configured."
+          fi
+          RELEASE_NOTES="$(printf '%s\n\nVerify checksum:\n```bash\nsha256sum -c %s.sha256\n```' "$SIGN_NOTE" "$APK_NAME")"
+          gh release create "$GITHUB_REF_NAME" \
+            "$APK_PATH" \
+            "$SHA_PATH" \
+            --title "Vitro $GITHUB_REF_NAME" \
+            --notes "$RELEASE_NOTES"

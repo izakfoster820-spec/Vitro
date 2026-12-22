@@ -1,6 +1,7 @@
 package com.izakfoster.vitro
 
 import android.app.Application
+import android.os.StrictMode
 import com.izakfoster.vitro.core.VitroPaths
 import com.izakfoster.vitro.data.ActiveConfigStore
 import com.izakfoster.vitro.data.PresetStore
@@ -57,6 +58,27 @@ class VitroApp : Application() {
             } catch (_: Throwable) {
                 // Keep Application.onCreate non-fatal on unexpected filesystem errors.
             }
+            if (BuildConfig.DEBUG) {
+                enableDebugStrictMode()
+            }
         }
+    }
+
+    private fun enableDebugStrictMode() {
+        StrictMode.setThreadPolicy(
+            StrictMode.ThreadPolicy.Builder()
+                .detectDiskReads()
+                .detectDiskWrites()
+                .detectNetwork()
+                .penaltyLog()
+                .build(),
+        )
+        StrictMode.setVmPolicy(
+            StrictMode.VmPolicy.Builder()
+                .detectLeakedClosableObjects()
+                .detectActivityLeaks()
+                .penaltyLog()
+                .build(),
+        )
     }
 }

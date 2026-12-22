@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Vitro API 30 full-backup rules (§2.6).
+  Only user presets and global settings are included. Because explicit <include>
+  rules are used, packages/, state/active.json, state/wallpaper_status.json,
+  state/validating.json, and state/render_sentinel.json are excluded automatically.
+-->
+<full-backup-content>
+    <include domain="file" path="presets/" />
+    <include domain="file" path="state/settings.json" />
+</full-backup-content>

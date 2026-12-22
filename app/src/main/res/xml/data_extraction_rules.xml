@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Vitro API 31+ backup and device-transfer rules (§2.6).
+  Only user presets and global settings are included. Because explicit <include>
+  rules are used, packages/, state/active.json, state/wallpaper_status.json,
+  state/validating.json, and state/render_sentinel.json are excluded automatically.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="presets/" />
+        <include domain="file" path="state/settings.json" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="presets/" />
+        <include domain="file" path="state/settings.json" />
+    </device-transfer>
+</data-extraction-rules>

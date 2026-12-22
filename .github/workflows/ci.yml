@@ -28,12 +28,29 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build, test, and lint
-        run: ./gradlew assembleDebug testDebugUnitTest lintDebug
+        run: ./gradlew assembleDebug assembleRelease testDebugUnitTest lintDebug
 
-      - name: Verify APK contains zero bundled .vtr packages
+      - name: Verify APKs contain zero bundled .vtr packages and no unexpected .so libraries
         run: |
-          if unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -i '\.vtr$'; then
-            echo "ERROR: APK must not bundle .vtr packages (empty-by-default policy)."
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          test -f "$DEBUG_APK"
+          test -f "$RELEASE_APK"
+          for apk in "$DEBUG_APK" "$RELEASE_APK"; do
+            if unzip -l "$apk" | grep -i '\.vtr$'; then
+              echo "ERROR: $apk must not bundle .vtr packages (empty-by-default policy)."
+              exit 1
+            fi
+          done
+          if unzip -l "$RELEASE_APK" | grep -i '\.so$' | grep -v 'libandroidx\.graphics\.path\.so$'; then
+            echo "ERROR: $RELEASE_APK contains unexpected native .so libraries."
+            exit 1
+          fi
+
+      - name: Verify zero SharedPreferences usages in app/src/main
+        run: |
+          if grep -rnE 'getSharedPreferences|SharedPreferences|MODE_MULTI_PROCESS' app/src/main | grep -vE ':[0-9]+:[[:space:]]*(//|\*|/\*)'; then
+            echo "ERROR: SharedPreferences and MODE_MULTI_PROCESS are forbidden in Vitro."
             exit 1
           fi
 
