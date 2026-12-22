@@ -19,6 +19,8 @@ import com.izakfoster.vitro.pkg.model.LoadedPackage
 import com.izakfoster.vitro.pkg.model.LoadedTexture
 import com.izakfoster.vitro.pkg.model.ParamValue
 import com.izakfoster.vitro.pkg.model.PostSpec
+import com.izakfoster.vitro.signals.PowerGovernor
+import com.izakfoster.vitro.signals.PowerSnapshot
 import java.io.File
 import java.io.IOException
 
@@ -89,6 +91,8 @@ data class ResolvedWallpaperTarget(
     val postOverride: PostSpec?,
     val baseTier: TierProfile,
     val safeModeReason: String?,
+    val settings: VitroSettings = VitroSettings.DEFAULT,
+    val governorReason: String? = null,
 ) {
     fun toRenderConfig(isPreview: Boolean): RenderConfig = RenderConfig(
         loadedPackage = loadedPackage,
@@ -114,10 +118,13 @@ class WallpaperCoordinator(
     private val packageLoader: PackageSnapshotLoader,
     private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
     private val requireEngineForOkStatus: Boolean = true,
+    private val powerGovernor: PowerGovernor = PowerGovernor(),
 ) {
     private val lock = Any()
 
     private var dispatchSeq: Long = 0L
+    private var lastSettings: VitroSettings = VitroSettings.DEFAULT
+    private var lastPowerSnapshot: PowerSnapshot = PowerSnapshot()
     private var currentTarget: ResolvedWallpaperTarget = ResolvedWallpaperTarget(
         dispatchSeq = 0L,
         activeRevision = 0L,
@@ -143,6 +150,8 @@ class WallpaperCoordinator(
         val crashedSentinel = crashSentinel.checkForCrash()
         val active = activeConfigStore.read()
         val settings = settingsStore.read()
+        lastSettings = settings
+        val decision = powerGovernor.evaluate(settings.tier, settings.autoBattery, lastPowerSnapshot)
 
         if (crashedSentinel != null &&
             (active == null || active.packageId.isNullOrBlank() || active.packageId == crashedSentinel.packageId)
@@ -153,8 +162,10 @@ class WallpaperCoordinator(
             val target = nextSafeTarget(
                 activeRevision = active?.revision ?: crashedSentinel.revision,
                 activePackageId = crashedSentinel.packageId,
-                baseTier = settings.tier,
+                baseTier = decision.effectiveTier,
                 safeModeReason = WallpaperStatus.REASON_CRASHED_ON_LOAD,
+                settings = settings,
+                governorReason = decision.reason,
             )
             writeStatusDeduped(
                 WallpaperStatus(
@@ -178,6 +189,9 @@ class WallpaperCoordinator(
         if (event.activeChanged) {
             quarantinedPackageId = null
         }
+        val settings = event.settings
+        lastSettings = settings
+        val decision = powerGovernor.evaluate(settings.tier, settings.autoBattery, lastPowerSnapshot)
 
         val active = event.active
         val activePkgId = active?.packageId
@@ -185,8 +199,10 @@ class WallpaperCoordinator(
             val target = nextSafeTarget(
                 activeRevision = active.revision,
                 activePackageId = activePkgId,
-                baseTier = event.settings.tier,
+                baseTier = decision.effectiveTier,
                 safeModeReason = WallpaperStatus.REASON_CRASHED_ON_LOAD,
+                settings = settings,
+                governorReason = decision.reason,
             )
             writeStatusDeduped(
                 WallpaperStatus(
@@ -199,7 +215,30 @@ class WallpaperCoordinator(
             return@synchronized target
         }
 
-        resolveAndApplyLocked(active = active, settings = event.settings)
+        resolveAndApplyLocked(active = active, settings = settings)
+    }
+
+    /**
+     * Evaluates updated battery/thermal state against the latest user settings.
+     * Returns a new [ResolvedWallpaperTarget] only when the effective tier changes,
+     * preserving the loaded package and crash sentinel so engines only reallocate FBOs.
+     */
+    fun onPowerSnapshot(snapshot: PowerSnapshot): ResolvedWallpaperTarget? = synchronized(lock) {
+        lastPowerSnapshot = snapshot
+        val decision = powerGovernor.evaluate(lastSettings.tier, lastSettings.autoBattery, snapshot)
+        if (decision.effectiveTier == currentTarget.baseTier) {
+            if (decision.reason != currentTarget.governorReason) {
+                currentTarget = currentTarget.copy(governorReason = decision.reason)
+            }
+            return@synchronized null
+        }
+        val updated = currentTarget.copy(
+            dispatchSeq = ++dispatchSeq,
+            baseTier = decision.effectiveTier,
+            governorReason = decision.reason,
+        )
+        currentTarget = updated
+        updated
     }
 
     fun onEngineFrameStats(stats: FrameStats, isAuthoritative: Boolean) = synchronized(lock) {
@@ -295,6 +334,7 @@ class WallpaperCoordinator(
         active: ActiveConfig?,
         settings: VitroSettings,
     ): ResolvedWallpaperTarget {
+        val decision = powerGovernor.evaluate(settings.tier, settings.autoBattery, lastPowerSnapshot)
         val packageId = active?.packageId?.takeIf { it.isNotBlank() }
         if (active == null || packageId == null) {
             crashSentinel.clear()
@@ -303,8 +343,10 @@ class WallpaperCoordinator(
             val target = nextSafeTarget(
                 activeRevision = active?.revision ?: 0L,
                 activePackageId = null,
-                baseTier = settings.tier,
+                baseTier = decision.effectiveTier,
                 safeModeReason = WallpaperStatus.REASON_NO_PACKAGE,
+                settings = settings,
+                governorReason = decision.reason,
             )
             writeStatusDeduped(
                 WallpaperStatus(
@@ -324,8 +366,10 @@ class WallpaperCoordinator(
             val target = nextSafeTarget(
                 activeRevision = active.revision,
                 activePackageId = packageId,
-                baseTier = settings.tier,
+                baseTier = decision.effectiveTier,
                 safeModeReason = WallpaperStatus.REASON_PACKAGE_MISSING,
+                settings = settings,
+                governorReason = decision.reason,
             )
             writeStatusDeduped(
                 WallpaperStatus(
@@ -359,8 +403,10 @@ class WallpaperCoordinator(
             installedPackage = snapshot.installed,
             paramValues = resolved.params,
             postOverride = resolved.post,
-            baseTier = settings.tier,
+            baseTier = decision.effectiveTier,
             safeModeReason = null,
+            settings = settings,
+            governorReason = decision.reason,
         )
         currentTarget = target
         lastObservedFramesRendered = -1L
@@ -382,6 +428,8 @@ class WallpaperCoordinator(
         activePackageId: String?,
         baseTier: TierProfile,
         safeModeReason: String,
+        settings: VitroSettings,
+        governorReason: String?,
     ): ResolvedWallpaperTarget {
         val target = ResolvedWallpaperTarget(
             dispatchSeq = ++dispatchSeq,
@@ -393,6 +441,8 @@ class WallpaperCoordinator(
             postOverride = null,
             baseTier = baseTier,
             safeModeReason = safeModeReason,
+            settings = settings,
+            governorReason = governorReason,
         )
         currentTarget = target
         lastObservedFramesRendered = -1L

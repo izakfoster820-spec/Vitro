@@ -14,10 +14,12 @@ import com.izakfoster.vitro.core.VitroPaths
 import com.izakfoster.vitro.data.ActiveConfigStore
 import com.izakfoster.vitro.data.ConfigSync
 import com.izakfoster.vitro.data.SettingsStore
+import com.izakfoster.vitro.data.VitroSettings
 import com.izakfoster.vitro.data.WallpaperStatusStore
 import com.izakfoster.vitro.gl.FrameStats
 import com.izakfoster.vitro.gl.RenderConfig
 import com.izakfoster.vitro.pkg.PackageStore
+import com.izakfoster.vitro.signals.PowerSnapshot
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -33,6 +35,10 @@ interface WallpaperEngineHandle {
     val id: Long
     val isPreview: Boolean
     fun applyConfig(config: RenderConfig)
+    fun applySettings(settings: VitroSettings) {}
+    fun onScreenOn(keyguardLocked: Boolean) {}
+    fun onScreenOff() {}
+    fun onUserPresent() {}
     fun trimMemory()
     fun notifyColorsChangedSafe()
 }
@@ -142,6 +148,7 @@ class WallpaperSession(
             if (closed || !initialized.get()) return@post
             val target = coordinator.currentTarget()
             runCatching {
+                handle.applySettings(target.settings)
                 handle.applyConfig(target.toRenderConfig(handle.isPreview))
             }.onFailure { t ->
                 Log.e(TAG, "Failed to push initial config to engine ${handle.id}", t)
@@ -151,6 +158,55 @@ class WallpaperSession(
 
     fun unregisterEngine(handle: WallpaperEngineHandle) {
         engines.remove(handle)
+    }
+
+    fun onPowerSnapshot(snapshot: PowerSnapshot) {
+        val handler = ioHandler ?: return
+        if (closed) return
+        handler.post {
+            if (closed) return@post
+            runCatching {
+                val updated = coordinator.onPowerSnapshot(snapshot)
+                if (updated != null && initialized.get()) {
+                    dispatchToEngines(updated)
+                }
+            }.onFailure { t ->
+                Log.e(TAG, "Failed to apply power snapshot", t)
+            }
+        }
+    }
+
+    fun onScreenOn(keyguardLocked: Boolean) {
+        if (closed) return
+        for (engine in engines) {
+            runCatching {
+                engine.onScreenOn(keyguardLocked)
+            }.onFailure { t ->
+                Log.e(TAG, "Failed to dispatch onScreenOn to engine ${engine.id}", t)
+            }
+        }
+    }
+
+    fun onScreenOff() {
+        if (closed) return
+        for (engine in engines) {
+            runCatching {
+                engine.onScreenOff()
+            }.onFailure { t ->
+                Log.e(TAG, "Failed to dispatch onScreenOff to engine ${engine.id}", t)
+            }
+        }
+    }
+
+    fun onUserPresent() {
+        if (closed) return
+        for (engine in engines) {
+            runCatching {
+                engine.onUserPresent()
+            }.onFailure { t ->
+                Log.e(TAG, "Failed to dispatch onUserPresent to engine ${engine.id}", t)
+            }
+        }
     }
 
     fun onEngineStats(handle: WallpaperEngineHandle, stats: FrameStats) {
@@ -233,6 +289,7 @@ class WallpaperSession(
         if (closed) return
         for (engine in engines) {
             runCatching {
+                engine.applySettings(target.settings)
                 engine.applyConfig(target.toRenderConfig(engine.isPreview))
             }.onFailure { t ->
                 Log.e(TAG, "Failed to dispatch config to engine ${engine.id}", t)

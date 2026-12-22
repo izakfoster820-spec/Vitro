@@ -1,14 +1,25 @@
 package com.izakfoster.vitro.wallpaper
 
 import android.app.WallpaperColors
+import android.content.Context
 import android.graphics.PixelFormat
 import android.os.PowerManager
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
+import com.izakfoster.vitro.core.Clock
+import com.izakfoster.vitro.core.SystemClock
+import com.izakfoster.vitro.data.VitroSettings
 import com.izakfoster.vitro.gl.DefaultGlCapsProvider
 import com.izakfoster.vitro.gl.RenderConfig
 import com.izakfoster.vitro.gl.RenderThread
+import com.izakfoster.vitro.signals.DisplayRotation
+import com.izakfoster.vitro.signals.LockSignal
+import com.izakfoster.vitro.signals.LockState
+import com.izakfoster.vitro.signals.MotionFilter
+import com.izakfoster.vitro.signals.MotionSource
+import com.izakfoster.vitro.signals.ScrollSmoother
+import com.izakfoster.vitro.signals.UniformInputs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,14 +36,43 @@ import kotlinx.coroutines.launch
  * the `:wallpaper` process or cause the system to revert the user's wallpaper.
  */
 class VitroEngine(
+    context: Context,
     private val engineId: Long,
     private val session: WallpaperSession,
     private val powerManager: PowerManager?,
     private val isPreviewProvider: () -> Boolean,
     private val notifyColorsChangedCallback: () -> Unit,
+    private val keyguardLockedProvider: () -> Boolean = { false },
+    private val displayRotationProvider: () -> DisplayRotation = { DisplayRotation.ROTATION_0 },
+    private val clock: Clock = SystemClock,
 ) {
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val gateLock = Any()
+
+    private val motionFilter = MotionFilter()
+    private val motionSource = MotionSource(context, motionFilter)
+    private val scrollSmoother = ScrollSmoother()
+
+    // Render-thread-only scratch buffers and snapshot cache for zero steady-state allocations.
+    private val lockScratch = FloatArray(2)
+    private val motionScratch = FloatArray(2)
+    private var lastSampledInputs: UniformInputs = UniformInputs.Neutral
+
+    @Volatile
+    private var lockSignal: LockSignal? = null
+
+    @Volatile
+    private var gyroSensitivity: Float = VitroSettings.DEFAULT.gyroSensitivity
+
+    @Volatile
+    private var launcherScroll: Boolean = VitroSettings.DEFAULT.launcherScroll
+
+    @Volatile
+    private var displayRotation: DisplayRotation = DisplayRotation.ROTATION_0
+
+    private var isPreviewCached: Boolean = false
+    private var screenInteractive: Boolean = powerManager?.isInteractive ?: true
 
     private var renderThread: RenderThread? = null
     private var attachedSurface: Surface? = null
@@ -52,6 +92,53 @@ class VitroEngine(
         override fun applyConfig(config: RenderConfig) {
             if (!destroyed) {
                 renderThread?.applyConfig(config)
+            }
+        }
+
+        override fun applySettings(settings: VitroSettings) {
+            gyroSensitivity = settings.gyroSensitivity
+            launcherScroll = settings.launcherScroll
+            synchronized(gateLock) {
+                val sensorActive = !destroyed && lastGateOpen && gyroSensitivity > 0f
+                motionSource.setActive(sensorActive)
+            }
+        }
+
+        override fun onScreenOn(keyguardLocked: Boolean) {
+            runCatching {
+                synchronized(gateLock) {
+                    screenInteractive = true
+                }
+                if (!isPreviewCached) {
+                    lockSignal?.screenOn(keyguardLocked)
+                }
+                updateRenderGate()
+            }.onFailure { t ->
+                Log.e(TAG, "onScreenOn failed for engine=$engineId", t)
+            }
+        }
+
+        override fun onScreenOff() {
+            runCatching {
+                synchronized(gateLock) {
+                    screenInteractive = false
+                }
+                if (!isPreviewCached) {
+                    lockSignal?.screenOff()
+                }
+                updateRenderGate()
+            }.onFailure { t ->
+                Log.e(TAG, "onScreenOff failed for engine=$engineId", t)
+            }
+        }
+
+        override fun onUserPresent() {
+            runCatching {
+                if (!isPreviewCached) {
+                    lockSignal?.userPresent()
+                }
+            }.onFailure { t ->
+                Log.e(TAG, "onUserPresent failed for engine=$engineId", t)
             }
         }
 
@@ -76,8 +163,23 @@ class VitroEngine(
         runCatching {
             surfaceHolder?.setFormat(PixelFormat.RGBX_8888)
 
-            val role = if (isPreviewProvider()) "Preview" else "Live"
-            val thread = RenderThread("VitroRender-$role-$engineId", DefaultGlCapsProvider)
+            isPreviewCached = isPreviewProvider()
+            displayRotation = displayRotationProvider()
+            val initialLockState = if (isPreviewCached) {
+                LockState.Unlocked
+            } else {
+                val interactive = powerManager?.isInteractive ?: true
+                when {
+                    !interactive -> LockState.Off
+                    keyguardLockedProvider() -> LockState.Locked
+                    else -> LockState.Unlocked
+                }
+            }
+            lockSignal = LockSignal(clock = clock, initialState = initialLockState)
+
+            val role = if (isPreviewCached) "Preview" else "Live"
+            val thread = RenderThread("VitroRender-$role-$engineId", DefaultGlCapsProvider, clock)
+            thread.inputSampler = ::sampleInputsOnRenderThread
             renderThread = thread
 
             engineScope.launch {
@@ -103,6 +205,7 @@ class VitroEngine(
 
     fun onSurfaceChanged(holder: SurfaceHolder?, width: Int, height: Int) {
         runCatching {
+            displayRotation = displayRotationProvider()
             val surface = holder?.surface
             val rt = renderThread
             if (surface == null || rt == null || width <= 0 || height <= 0 || !surface.isValid) {
@@ -154,8 +257,14 @@ class VitroEngine(
         }
     }
 
-    fun onOffsetsChanged() {
-        // Uniforms stay neutral in Strike 3B; scroll smoothing lands in Strike 4.
+    fun onOffsetsChanged(xOffset: Float, xOffsetStep: Float) {
+        runCatching {
+            if (!isPreviewCached) {
+                scrollSmoother.onOffset(xOffset, xOffsetStep)
+            }
+        }.onFailure { t ->
+            Log.e(TAG, "onOffsetsChanged failed for engine=$engineId", t)
+        }
     }
 
     fun onComputeColors(): WallpaperColors {
@@ -169,10 +278,14 @@ class VitroEngine(
 
     fun onDestroy() {
         runCatching {
-            destroyed = true
-            lastGateOpen = false
+            synchronized(gateLock) {
+                destroyed = true
+                lastGateOpen = false
+                motionSource.close()
+            }
             session.unregisterEngine(handle)
             engineScope.cancel()
+            renderThread?.inputSampler = null
             renderThread?.release()
             renderThread = null
             attachedSurface = null
@@ -184,13 +297,72 @@ class VitroEngine(
     }
 
     private fun updateRenderGate() {
-        val interactive = powerManager?.isInteractive ?: true
-        val open = !destroyed && engineVisible && interactive && surfaceValid
-        if (open && !lastGateOpen) {
-            session.requestGateOpenCheck()
+        val open: Boolean
+        val transitionToOpen: Boolean
+        val transitionToClosed: Boolean
+        val rt: RenderThread?
+        synchronized(gateLock) {
+            val interactive = screenInteractive && (powerManager?.isInteractive ?: true)
+            open = !destroyed && engineVisible && interactive && surfaceValid
+            transitionToOpen = open && !lastGateOpen
+            transitionToClosed = !open && lastGateOpen
+            lastGateOpen = open
+            motionSource.setActive(open && gyroSensitivity > 0f)
+            rt = renderThread
         }
-        lastGateOpen = open
-        renderThread?.setGate(open)
+
+        if (transitionToOpen) {
+            displayRotation = displayRotationProvider()
+            if (!isPreviewCached) {
+                lockSignal?.keyguardLocked(keyguardLockedProvider())
+                lockSignal?.visible(true)
+            }
+            scrollSmoother.resetClock()
+            session.requestGateOpenCheck()
+        } else if (transitionToClosed) {
+            if (!isPreviewCached) {
+                lockSignal?.visible(false)
+            }
+            scrollSmoother.resetClock()
+        }
+        rt?.setGate(open)
+    }
+
+    private fun sampleInputsOnRenderThread(frameTimeNanos: Long): UniformInputs {
+        val signal = lockSignal
+        if (signal != null) {
+            signal.sampleAt(frameTimeNanos, lockScratch)
+        } else {
+            lockScratch[0] = 1f
+            lockScratch[1] = 0f
+        }
+        motionFilter.sampleAt(frameTimeNanos, gyroSensitivity, displayRotation, motionScratch)
+        val scroll = scrollSmoother.sampleAt(
+            nowNanos = frameTimeNanos,
+            enabled = !isPreviewCached && launcherScroll,
+        )
+        val lockState = lockScratch[0]
+        val unlockPulse = lockScratch[1]
+        val gyroX = motionScratch[0]
+        val gyroY = motionScratch[1]
+        val cached = lastSampledInputs
+        if (cached.gyroX == gyroX &&
+            cached.gyroY == gyroY &&
+            cached.scroll == scroll &&
+            cached.lockState == lockState &&
+            cached.unlockPulse == unlockPulse
+        ) {
+            return cached
+        }
+        val next = UniformInputs(
+            gyroX = gyroX,
+            gyroY = gyroY,
+            scroll = scroll,
+            lockState = lockState,
+            unlockPulse = unlockPulse,
+        )
+        lastSampledInputs = next
+        return next
     }
 
     companion object {

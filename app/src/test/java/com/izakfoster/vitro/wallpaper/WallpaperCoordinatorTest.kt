@@ -15,6 +15,8 @@ import com.izakfoster.vitro.gl.HdrFormat
 import com.izakfoster.vitro.gl.RenderState
 import com.izakfoster.vitro.gl.TierProfile
 import com.izakfoster.vitro.pkg.PackageStore
+import com.izakfoster.vitro.signals.PowerSnapshot
+import com.izakfoster.vitro.signals.ThermalLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -362,6 +364,65 @@ class WallpaperCoordinatorTest {
         coordinator.onEngineFrameStats(stats2, isAuthoritative = true)
         assertEquals(1, writeCount)
         assertTrue(h.paths.wallpaperStatusFile.isFile)
+    }
+
+    @Test
+    fun powerGovernorCapChangesPropagateLiveWithoutTouchingPackageOrSentinel() {
+        val h = newHarness()
+        val snapshot = installMinimalPackage(h.packageStore, "gov-pkg")
+        h.activeConfigStore.write(ActiveConfig(packageId = "gov-pkg"), notify = false)
+        h.settingsStore.write(VitroSettings(tier = TierProfile.ULTRA, autoBattery = true), notify = false)
+
+        val coordinator = WallpaperCoordinator(
+            activeConfigStore = h.activeConfigStore,
+            settingsStore = h.settingsStore,
+            statusStore = h.statusStore,
+            crashSentinel = h.crashSentinel,
+            packageLoader = PackageStoreSnapshotLoader(h.packageStore),
+        )
+
+        val initial = coordinator.initialize()
+        assertEquals(TierProfile.ULTRA, initial.baseTier)
+        assertNull(initial.governorReason)
+        assertEquals("gov-pkg", h.crashSentinel.checkForCrash()?.packageId)
+
+        // No-op snapshot returns null and does not bump dispatchSeq.
+        val unchanged = coordinator.onPowerSnapshot(PowerSnapshot(batteryPercent = 80))
+        assertNull(unchanged)
+        assertEquals(initial.dispatchSeq, coordinator.currentTarget().dispatchSeq)
+
+        // Thermal MODERATE drops ULTRA -> BALANCED while keeping package & sentinel intact.
+        val thermalDrop = coordinator.onPowerSnapshot(
+            PowerSnapshot(batteryPercent = 80, thermalLevel = ThermalLevel.MODERATE),
+        )
+        assertNotNull(thermalDrop)
+        assertEquals(TierProfile.BALANCED, thermalDrop?.baseTier)
+        assertEquals("Thermal", thermalDrop?.governorReason)
+        assertEquals(snapshot.loaded, thermalDrop?.loadedPackage)
+        assertEquals(TierProfile.BALANCED, thermalDrop?.toRenderConfig(isPreview = true)?.effectiveTier)
+        assertEquals("gov-pkg", h.crashSentinel.checkForCrash()?.packageId)
+
+        // Battery <= 20% drops BALANCED -> BATTERY.
+        val batteryDrop = coordinator.onPowerSnapshot(
+            PowerSnapshot(batteryPercent = 20, isCharging = false, thermalLevel = ThermalLevel.NONE),
+        )
+        assertNotNull(batteryDrop)
+        assertEquals(TierProfile.BATTERY, batteryDrop?.baseTier)
+        assertEquals("Auto: battery 20%", batteryDrop?.governorReason)
+        assertEquals(TierProfile.BATTERY, batteryDrop?.toRenderConfig(isPreview = true)?.effectiveTier)
+
+        // 22% stays capped (hysteresis) -> returns null, updates reason text only.
+        assertNull(coordinator.onPowerSnapshot(PowerSnapshot(batteryPercent = 22, isCharging = false)))
+        assertEquals(TierProfile.BATTERY, coordinator.currentTarget().baseTier)
+        assertEquals("Auto: battery 22%", coordinator.currentTarget().governorReason)
+
+        // Charging restores ULTRA for live, BALANCED for preview.
+        val restored = coordinator.onPowerSnapshot(PowerSnapshot(batteryPercent = 22, isCharging = true))
+        assertNotNull(restored)
+        assertEquals(TierProfile.ULTRA, restored?.baseTier)
+        assertNull(restored?.governorReason)
+        assertEquals(TierProfile.ULTRA, restored?.toRenderConfig(isPreview = false)?.effectiveTier)
+        assertEquals(TierProfile.BALANCED, restored?.toRenderConfig(isPreview = true)?.effectiveTier)
     }
 
     companion object {

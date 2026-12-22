@@ -75,6 +75,9 @@ class RenderThread(
     @Volatile
     var inputs: UniformInputs = UniformInputs.Neutral
 
+    @Volatile
+    var inputSampler: ((Long) -> UniformInputs)? = null
+
     private val _stats = MutableStateFlow(FrameStats())
     val stats: StateFlow<FrameStats> = _stats.asStateFlow()
 
@@ -355,9 +358,7 @@ class RenderThread(
 
         if (open) {
             // B6: wrap uTime only at an invisibility boundary once >= 3600 s.
-            if (visibleTimeSec >= SOFT_WRAP_TIME_SEC) {
-                visibleTimeSec = 0f
-            }
+            visibleTimeSec = wrapVisibleTimeOnGateOpen(visibleTimeSec)
             lastTimeTickNanos = 0L
             lastPresentNanos = 0L
             lastVsyncNanos = 0L
@@ -539,12 +540,8 @@ class RenderThread(
         val startNanos = clock.monotonicNanos()
         if (advanceTime) {
             if (lastTimeTickNanos != 0L) {
-                val dtSec = ((frameTimeNanos - lastTimeTickNanos) / 1_000_000_000.0)
-                    .coerceIn(0.0, MAX_FRAME_DT_SEC)
-                visibleTimeSec += dtSec.toFloat()
-                if (visibleTimeSec >= HARD_WRAP_TIME_SEC) {
-                    visibleTimeSec %= HARD_WRAP_TIME_SEC
-                }
+                val dtSec = (frameTimeNanos - lastTimeTickNanos) / 1_000_000_000.0
+                visibleTimeSec = advanceVisibleTime(visibleTimeSec, dtSec)
             }
             lastTimeTickNanos = frameTimeNanos
         }
@@ -553,9 +550,10 @@ class RenderThread(
             if (!eglCore.makeWindowCurrent()) {
                 return handleSwapFailure(SwapResult.SURFACE_LOST)
             }
+            val frameInputs = inputSampler?.invoke(frameTimeNanos)?.also { inputs = it } ?: inputs
             renderer.renderFrame(
                 timeSec = visibleTimeSec,
-                inputs = inputs,
+                inputs = frameInputs,
                 paramValues = currentConfig.paramValues,
                 postOverride = currentConfig.postOverride,
                 tier = currentConfig.effectiveTier,
@@ -797,5 +795,18 @@ class RenderThread(
         private const val HARD_WRAP_TIME_SEC = 14_400f
         private const val MAX_FRAME_DT_SEC = 0.25
         private const val RELEASE_TIMEOUT_MS = 1_000L
+
+        internal fun wrapVisibleTimeOnGateOpen(currentSec: Float): Float {
+            return if (currentSec >= SOFT_WRAP_TIME_SEC) 0f else currentSec
+        }
+
+        internal fun advanceVisibleTime(currentSec: Float, dtSec: Double): Float {
+            val clamped = dtSec.coerceIn(0.0, MAX_FRAME_DT_SEC)
+            var next = currentSec + clamped.toFloat()
+            if (next >= HARD_WRAP_TIME_SEC) {
+                next %= HARD_WRAP_TIME_SEC
+            }
+            return next
+        }
     }
 }

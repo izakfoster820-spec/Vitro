@@ -4,28 +4,32 @@ import android.app.WallpaperColors
 import android.os.PowerManager
 import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
+import com.izakfoster.vitro.signals.DisplayRotation
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Isolated `:wallpaper` process entry point owning one service-scoped [WallpaperSession]
- * shared across live and system preview [VitroEngine] instances (§1.1, §3.1, §5.3).
+ * and one [SystemSignals] hub shared across live and system preview [VitroEngine] instances (§1.1, §3.1, §4, §5.3).
  */
 class VitroWallpaperService : WallpaperService() {
 
     private val engineIds = AtomicLong(1L)
     private var session: WallpaperSession? = null
+    private var systemSignals: SystemSignals? = null
 
     override fun onCreate() {
         super.onCreate()
         val created = WallpaperSession(this, requireEngineForOkStatus = true)
         created.start()
         session = created
+        systemSignals = createAndStartSignals(created)
     }
 
     override fun onCreateEngine(): Engine {
         val activeSession = session ?: WallpaperSession(this, requireEngineForOkStatus = true).also {
             it.start()
             session = it
+            systemSignals = createAndStartSignals(it)
         }
         val powerManager = getSystemService(PowerManager::class.java)
         return EngineAdapter(
@@ -41,9 +45,21 @@ class VitroWallpaperService : WallpaperService() {
     }
 
     override fun onDestroy() {
+        systemSignals?.close()
+        systemSignals = null
         session?.close()
         session = null
         super.onDestroy()
+    }
+
+    private fun createAndStartSignals(targetSession: WallpaperSession): SystemSignals {
+        return SystemSignals(
+            context = this,
+            onScreenOn = { keyguardLocked -> targetSession.onScreenOn(keyguardLocked) },
+            onScreenOff = { targetSession.onScreenOff() },
+            onUserPresent = { targetSession.onUserPresent() },
+            onPowerSnapshot = { snapshot -> targetSession.onPowerSnapshot(snapshot) },
+        ).also { it.start() }
     }
 
     private inner class EngineAdapter(
@@ -52,11 +68,14 @@ class VitroWallpaperService : WallpaperService() {
         powerManager: PowerManager?,
     ) : Engine() {
         private val delegate = VitroEngine(
+            context = this@VitroWallpaperService,
             engineId = engineId,
             session = activeSession,
             powerManager = powerManager,
             isPreviewProvider = { isPreview },
             notifyColorsChangedCallback = { notifyColorsChanged() },
+            keyguardLockedProvider = { systemSignals?.isKeyguardLocked() ?: false },
+            displayRotationProvider = { systemSignals?.currentDisplayRotation() ?: DisplayRotation.ROTATION_0 },
         )
 
         override fun onCreate(surfaceHolder: SurfaceHolder?) {
@@ -103,7 +122,7 @@ class VitroWallpaperService : WallpaperService() {
             xPixelOffset: Int,
             yPixelOffset: Int,
         ) {
-            delegate.onOffsetsChanged()
+            delegate.onOffsetsChanged(xOffset, xOffsetStep)
         }
 
         override fun onComputeColors(): WallpaperColors = delegate.onComputeColors()
