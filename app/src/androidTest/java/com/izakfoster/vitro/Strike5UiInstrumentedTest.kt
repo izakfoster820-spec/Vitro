@@ -156,27 +156,37 @@ class Strike5UiInstrumentedTest {
         composeRule.onNodeWithText("vec3 col = undeclaredIdentifier * 0.5;", substring = true)
             .assertIsDisplayed()
 
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Copy report").performScrollTo().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Copied").assertIsDisplayed()
 
         val clipboardText = InstrumentationRegistry.getInstrumentation().let { inst ->
-            var text: String? = null
-            val startMs = System.currentTimeMillis()
-            val deadlineMs = startMs + 5_000L
-            var nudgedFocus = false
-            while (System.currentTimeMillis() <= deadlineMs) {
-                inst.runOnMainSync {
-                    val cm = targetContext.getSystemService(ClipboardManager::class.java)
-                    text = cm?.primaryClip?.getItemAt(0)?.text?.toString()
+            val adopted = runCatching {
+                inst.uiAutomation.adoptShellPermissionIdentity(
+                    "android.permission.READ_CLIPBOARD_IN_BACKGROUND",
+                )
+                true
+            }.getOrDefault(false)
+            try {
+                var text: String? = null
+                val deadlineMs = System.currentTimeMillis() + 3_000L
+                while (System.currentTimeMillis() <= deadlineMs) {
+                    inst.runOnMainSync {
+                        val cm = targetContext.getSystemService(ClipboardManager::class.java)
+                        val clip = cm?.primaryClip
+                        text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                    }
+                    if (text != null) break
+                    composeRule.waitForIdle()
+                    Thread.sleep(100L)
                 }
-                if (text != null) break
-                if (!nudgedFocus && System.currentTimeMillis() - startMs >= 1_000L) {
-                    nudgedFocus = true
-                    composeRule.onNodeWithText("Compile (E401)").performClick()
+                text
+            } finally {
+                if (adopted) {
+                    runCatching { inst.uiAutomation.dropShellPermissionIdentity() }
                 }
-                Thread.sleep(100L)
             }
-            text
         }
         assertNotNull(clipboardText)
         assertTrue(clipboardText!!.contains("E401"))

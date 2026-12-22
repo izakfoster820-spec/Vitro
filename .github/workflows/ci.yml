@@ -5,14 +5,100 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+      samples: ${{ steps.filter.outputs.samples }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          ANDROID=false
+          SAMPLES=false
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            ANDROID=true
+            SAMPLES=true
+            echo "workflow_dispatch: running all jobs"
+          else
+            BASE_SHA=""
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              BASE_SHA="$PR_BASE_SHA"
+            elif [ "$EVENT_NAME" = "push" ]; then
+              BASE_SHA="$BEFORE_SHA"
+            fi
+            if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              ANDROID=true
+              SAMPLES=true
+              echo "Base commit unavailable ('$BASE_SHA'): falling back to all jobs"
+            else
+              CHANGED=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+              echo "Changed files:"
+              echo "$CHANGED"
+              if [ -n "$CHANGED" ]; then
+                if printf '%s\n' "$CHANGED" | grep -qvE '(\.md$|^samples/)'; then
+                  ANDROID=true
+                fi
+                if printf '%s\n' "$CHANGED" | grep -qE '^samples/'; then
+                  SAMPLES=true
+                fi
+              fi
+            fi
+          fi
+          echo "android=$ANDROID" >> "$GITHUB_OUTPUT"
+          echo "samples=$SAMPLES" >> "$GITHUB_OUTPUT"
+          echo "Outputs: android=$ANDROID samples=$SAMPLES"
+
+  validate-samples:
+    name: Validate .vtr Samples
+    needs: changes
+    if: needs.changes.outputs.samples == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install glslangValidator
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq glslang-tools
+
+      - name: Validate sample GLSL shaders
+        run: |
+          set -e
+          FOUND=0
+          for frag in samples/*/scene.frag; do
+            [ -f "$frag" ] || continue
+            FOUND=1
+            echo "Validating $frag"
+            glslangValidator -S frag "$frag"
+          done
+          test "$FOUND" -eq 1
+
+      - name: Validate .vtr archive layouts
+        run: |
+          python3 -c "import glob, re, sys, zipfile; vtrs = sorted(glob.glob('samples/*/*.vtr')); assert vtrs, 'No .vtr files found under samples/'; pat = re.compile(r'^(manifest\.json|scene\.frag|preview\.webp|textures/[a-z0-9_-]{1,48}\.(png|webp))$'); [print('Checking', p) or ((lambda ns: (sys.exit(f'{p}: missing manifest.json or scene.frag: {ns}') if not {'manifest.json', 'scene.frag'}.issubset(ns) else None, sys.exit(f'{p}: unexpected entries: {ns}') if any(not pat.match(n) for n in ns) else None))(set(zipfile.ZipFile(p).namelist()))) for p in vtrs]; print('All .vtr archives valid:', len(vtrs))"
+
   build-and-unit:
     name: Build, Unit Tests & Lint
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -72,6 +158,8 @@ jobs:
 
   instrumented:
     name: Instrumented Tests (API 34 SwiftShader)
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
