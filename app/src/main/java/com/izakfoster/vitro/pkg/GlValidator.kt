@@ -200,7 +200,9 @@ class GlValidator(
             // 2. Verify single `fragColor` output at location 0 (E504) & active uniform reflection
             val reflectionWarnings: List<ImportWarning>
             try {
-                android.util.Log.i("VitroDiag", "gl4: glGetFragDataLocation(programId=${program.programId})")
+                android.util.Log.i("VitroDiag", "gl3a: compile+link succeeded programId=${program.programId}")
+                android.util.Log.i("VitroDiag", "gl4: about to call glGetFragDataLocation(programId=${program.programId})")
+                Thread.sleep(300)
                 val fragLoc = GLES30.glGetFragDataLocation(program.programId, "fragColor")
                 android.util.Log.i("VitroDiag", "gl5: fragLoc=$fragLoc, reflecting uniforms")
                 if (fragLoc != 0) {
