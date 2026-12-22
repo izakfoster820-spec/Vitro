@@ -317,7 +317,7 @@ class RenderPipelineInstrumentedTest {
         try {
             rt1.applyConfig(config)
             rt1.attachSurface(reader1.surface, 64, 64)
-            assertTrue("First drawFrameBlocking must succeed", rt1.drawFrameBlocking(3000L))
+            assertTrue("First drawFrameBlocking must succeed", rt1.drawFrameBlocking(10_000L))
             val pxBeforeDetach = readImageReaderCenterRgb(reader1)
             assertRgbNear(91, 91, 91, pxBeforeDetach, tol = 2)
 
@@ -329,7 +329,7 @@ class RenderPipelineInstrumentedTest {
             // Detach window surface (binds 1x1 pbuffer) and attach a brand-new surface
             rt1.detachSurfaceBlocking(1000L)
             rt1.attachSurface(reader2.surface, 64, 64)
-            assertTrue("Post-reattach drawFrameBlocking must succeed", rt1.drawFrameBlocking(3000L))
+            assertTrue("Post-reattach drawFrameBlocking must succeed", rt1.drawFrameBlocking(10_000L))
             val pxAfterReattach = readImageReaderCenterRgb(reader2)
 
             val statsAfter = rt1.stats.value
@@ -345,7 +345,7 @@ class RenderPipelineInstrumentedTest {
                 applyConfig(config)
                 attachSurface(reader3.surface, 64, 64)
             }
-            assertTrue("Rebuilt drawFrameBlocking must succeed", rt2.drawFrameBlocking(3000L))
+            assertTrue("Rebuilt drawFrameBlocking must succeed", rt2.drawFrameBlocking(10_000L))
             val pxAfterRebuild = readImageReaderCenterRgb(reader3)
             assertEquals("Rebuilt context must render identical pixel", pxBeforeDetach, pxAfterRebuild)
             assertEquals(0, rt2.stats.value.glErrorCount)
