@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "event-horizon",
   "name": "Event Horizon",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Vitro",
   "description": "Relativistic 3D black hole with Schwarzschild gravitational lensing, volumetric Keplerian accretion disk, and deep-space starfield.",
   "license": "MIT",
@@ -54,7 +54,7 @@
       "label": "Cosmic mood",
       "group": "Accretion Disk",
       "default": "Gargantua",
-      "options": ["Gargantua", "Quasar Blue", "Crimson Void", "Obsidian Silver"]
+      "options": ["Gargantua", "Quasar", "Crimson", "Obsidian"]
     },
     {
       "id": "pCoreColor",
@@ -171,7 +171,7 @@
     {
       "name": "Cygnus X-1",
       "values": {
-        "pPalette": "Quasar Blue",
+        "pPalette": "Quasar",
         "pCoreColor": "#E8F7FF",
         "pOuterColor": "#2D7CFF",
         "pMass": 1.05,
@@ -190,7 +190,7 @@
     {
       "name": "Sagittarius A*",
       "values": {
-        "pPalette": "Crimson Void",
+        "pPalette": "Crimson",
         "pCoreColor": "#FFE0B5",
         "pOuterColor": "#B82914",
         "pMass": 1.15,
@@ -209,7 +209,7 @@
     {
       "name": "Silent Horizon",
       "values": {
-        "pPalette": "Obsidian Silver",
+        "pPalette": "Obsidian",
         "pCoreColor": "#F5F8FF",
         "pOuterColor": "#6E7F99",
         "pMass": 0.95,

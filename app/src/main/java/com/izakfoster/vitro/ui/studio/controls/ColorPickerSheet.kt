@@ -29,10 +29,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,6 +144,23 @@ object HsvColor {
             blue = (rgb and 0xFF) / 255f,
         )
     }
+
+    /**
+     * Synchronizes local HSV state with an external `#RRGGBB` value only when the RGB output
+     * actually differs. Preserves [current.hue] for achromatic targets (`S == 0` or `V == 0`)
+     * so pure black/white never snap the hue slider back to 0 degrees.
+     */
+    fun syncExternalHex(current: Hsv, externalHex: String): Hsv {
+        val normalized = normalizeHex(externalHex) ?: return current
+        val currentHex = hsvToHex(current.hue, current.saturation, current.value)
+        if (normalized == currentHex) return current
+        val parsed = hexToHsv(normalized)
+        return if (parsed.saturation <= 1e-6f || parsed.value <= 1e-6f) {
+            parsed.copy(hue = current.hue.coerceIn(0f, 360f))
+        } else {
+            parsed
+        }
+    }
 }
 
 /**
@@ -159,29 +178,56 @@ fun ColorPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val initialHsv = remember(initialHex) { HsvColor.hexToHsv(initialHex) }
+    val normalizedInitial = HsvColor.normalizeHex(initialHex) ?: "#FFFFFF"
     val normalizedDefault = remember(defaultHex) { HsvColor.normalizeHex(defaultHex) ?: "#FFFFFF" }
     val defaultColor = remember(normalizedDefault) { HsvColor.hexToComposeColor(normalizedDefault) }
 
-    var hue by remember(initialHex) { mutableFloatStateOf(initialHsv.hue) }
-    var saturation by remember(initialHex) { mutableFloatStateOf(initialHsv.saturation) }
-    var value by remember(initialHex) { mutableFloatStateOf(initialHsv.value) }
-    var hexInput by remember(initialHex) {
-        mutableStateOf(HsvColor.normalizeHex(initialHex) ?: "#FFFFFF")
-    }
-    var hexError by remember(initialHex) { mutableStateOf<String?>(null) }
+    // Keep local HSV state as the single source of truth while the sheet is open so:
+    // 1. pointerInput gesture lambdas never read stale/recreated state instances, and
+    // 2. dragging to pure black (V = 0) or white (S = 0) preserves the user's hue.
+    val initialHsv = remember { HsvColor.hexToHsv(normalizedInitial) }
+    val hueState = remember { mutableFloatStateOf(initialHsv.hue) }
+    val saturationState = remember { mutableFloatStateOf(initialHsv.saturation) }
+    val valueState = remember { mutableFloatStateOf(initialHsv.value) }
+    var hexInput by remember { mutableStateOf(normalizedInitial) }
+    var hexError by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
+    val currentOnColorChanged by rememberUpdatedState(onColorChanged)
 
-    fun applyHsv(newH: Float, newS: Float, newV: Float) {
-        hue = newH.coerceIn(0f, 360f)
-        saturation = newS.coerceIn(0f, 1f)
-        value = newV.coerceIn(0f, 1f)
-        val hex = HsvColor.hsvToHex(hue, saturation, value)
+    LaunchedEffect(normalizedInitial) {
+        val current = HsvColor.Hsv(
+            hue = hueState.floatValue,
+            saturation = saturationState.floatValue,
+            value = valueState.floatValue,
+        )
+        val localHex = HsvColor.hsvToHex(current.hue, current.saturation, current.value)
+        if (normalizedInitial != localHex) {
+            val synced = HsvColor.syncExternalHex(current, normalizedInitial)
+            hueState.floatValue = synced.hue
+            saturationState.floatValue = synced.saturation
+            valueState.floatValue = synced.value
+            hexInput = normalizedInitial
+            hexError = null
+        }
+    }
+
+    val applyHsv: (Float, Float, Float) -> Unit = { newH, newS, newV ->
+        val clampedH = newH.coerceIn(0f, 360f)
+        val clampedS = newS.coerceIn(0f, 1f)
+        val clampedV = newV.coerceIn(0f, 1f)
+        hueState.floatValue = clampedH
+        saturationState.floatValue = clampedS
+        valueState.floatValue = clampedV
+        val hex = HsvColor.hsvToHex(clampedH, clampedS, clampedV)
         hexInput = hex
         hexError = null
-        onColorChanged(hex)
+        currentOnColorChanged(hex)
     }
+    val currentApplyHsv by rememberUpdatedState(applyHsv)
 
+    val hue = hueState.floatValue
+    val saturation = saturationState.floatValue
+    val value = valueState.floatValue
     val previewColor = HsvColor.hsvToComposeColor(hue, saturation, value)
     val currentNormalized = HsvColor.hsvToHex(hue, saturation, value)
     val isModified = currentNormalized != normalizedDefault
@@ -241,8 +287,15 @@ fun ColorPickerSheet(
                                 if (isModified) {
                                     Modifier
                                         .clickable(role = Role.Button) {
-                                            val parsed = HsvColor.hexToHsv(normalizedDefault)
-                                            applyHsv(parsed.hue, parsed.saturation, parsed.value)
+                                            val synced = HsvColor.syncExternalHex(
+                                                current = HsvColor.Hsv(
+                                                    hue = hueState.floatValue,
+                                                    saturation = saturationState.floatValue,
+                                                    value = valueState.floatValue,
+                                                ),
+                                                externalHex = normalizedDefault,
+                                            )
+                                            currentApplyHsv(synced.hue, synced.saturation, synced.value)
                                         }
                                         .semantics {
                                             contentDescription = "Reset $label to default $normalizedDefault"
@@ -303,7 +356,7 @@ fun ColorPickerSheet(
                         detectTapGestures { offset ->
                             val s = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                             val v = 1f - (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            applyHsv(hue, s, v)
+                            currentApplyHsv(hueState.floatValue, s, v)
                         }
                     }
                     .pointerInput(Unit) {
@@ -311,7 +364,7 @@ fun ColorPickerSheet(
                             change.consume()
                             val s = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                             val v = 1f - (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            applyHsv(hue, s, v)
+                            currentApplyHsv(hueState.floatValue, s, v)
                         }
                     },
             ) {
@@ -373,14 +426,14 @@ fun ColorPickerSheet(
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
                             val newHue = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f) * 360f
-                            applyHsv(newHue, saturation, value)
+                            currentApplyHsv(newHue, saturationState.floatValue, valueState.floatValue)
                         }
                     }
                     .pointerInput(Unit) {
                         detectDragGestures { change, _ ->
                             change.consume()
                             val newHue = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f) * 360f
-                            applyHsv(newHue, saturation, value)
+                            currentApplyHsv(newHue, saturationState.floatValue, valueState.floatValue)
                         }
                     },
             ) {
@@ -427,12 +480,19 @@ fun ColorPickerSheet(
                     hexInput = raw
                     val normalized = HsvColor.normalizeHex(raw)
                     if (normalized != null) {
-                        val parsed = HsvColor.hexToHsv(normalized)
-                        hue = parsed.hue
-                        saturation = parsed.saturation
-                        value = parsed.value
+                        val synced = HsvColor.syncExternalHex(
+                            current = HsvColor.Hsv(
+                                hue = hueState.floatValue,
+                                saturation = saturationState.floatValue,
+                                value = valueState.floatValue,
+                            ),
+                            externalHex = normalized,
+                        )
+                        hueState.floatValue = synced.hue
+                        saturationState.floatValue = synced.saturation
+                        valueState.floatValue = synced.value
                         hexError = null
-                        onColorChanged(normalized)
+                        currentOnColorChanged(normalized)
                     } else {
                         hexError = "Enter a 6-digit hex color (e.g. #FFB060)."
                     }
