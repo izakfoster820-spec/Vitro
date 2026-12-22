@@ -1,0 +1,390 @@
+package com.izakfoster.vitro.ui.studio.controls
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.dp
+import com.izakfoster.vitro.ui.theme.ObsidianMonoStyle
+import com.izakfoster.vitro.ui.theme.ObsidianTokens
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Pure JVM HSV/RGB/Hex conversion utilities shared by [ColorPickerSheet] and unit tests.
+ */
+object HsvColor {
+    private val HEX_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
+
+    data class Hsv(
+        val hue: Float,
+        val saturation: Float,
+        val value: Float,
+    )
+
+    fun isValidHex(raw: String): Boolean = HEX_REGEX.matches(raw.trim())
+
+    fun normalizeHex(raw: String): String? {
+        val trimmed = raw.trim()
+        return if (HEX_REGEX.matches(trimmed)) trimmed.uppercase(Locale.ROOT) else null
+    }
+
+    fun hexToHsv(hex: String): Hsv {
+        val normalized = normalizeHex(hex) ?: return Hsv(0f, 0f, 1f)
+        val rgb = normalized.substring(1).toInt(16)
+        val r = ((rgb ushr 16) and 0xFF) / 255f
+        val g = ((rgb ushr 8) and 0xFF) / 255f
+        val b = (rgb and 0xFF) / 255f
+
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val delta = max - min
+
+        val hue = when {
+            delta <= 1e-6f -> 0f
+            max == r -> 60f * (((g - b) / delta) % 6f)
+            max == g -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }.let { if (it < 0f) it + 360f else it }
+
+        val saturation = if (max <= 1e-6f) 0f else (delta / max).coerceIn(0f, 1f)
+        val value = max.coerceIn(0f, 1f)
+        return Hsv(hue = hue, saturation = saturation, value = value)
+    }
+
+    fun hsvToRgbBytes(hue: Float, saturation: Float, value: Float): Triple<Int, Int, Int> {
+        val h = ((hue % 360f) + 360f) % 360f
+        val s = saturation.coerceIn(0f, 1f)
+        val v = value.coerceIn(0f, 1f)
+
+        val c = v * s
+        val x = c * (1f - abs(((h / 60f) % 2f) - 1f))
+        val m = v - c
+
+        val (rp, gp, bp) = when {
+            h < 60f -> Triple(c, x, 0f)
+            h < 120f -> Triple(x, c, 0f)
+            h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c)
+            h < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        val r = ((rp + m) * 255f).roundToInt().coerceIn(0, 255)
+        val g = ((gp + m) * 255f).roundToInt().coerceIn(0, 255)
+        val b = ((bp + m) * 255f).roundToInt().coerceIn(0, 255)
+        return Triple(r, g, b)
+    }
+
+    fun hsvToHex(hue: Float, saturation: Float, value: Float): String {
+        val (r, g, b) = hsvToRgbBytes(hue, saturation, value)
+        return String.format(Locale.ROOT, "#%02X%02X%02X", r, g, b)
+    }
+
+    fun hsvToComposeColor(hue: Float, saturation: Float, value: Float): Color {
+        val (r, g, b) = hsvToRgbBytes(hue, saturation, value)
+        return Color(red = r / 255f, green = g / 255f, blue = b / 255f)
+    }
+
+    fun hexToComposeColor(hex: String, fallback: Color = Color.White): Color {
+        val normalized = normalizeHex(hex) ?: return fallback
+        val rgb = normalized.substring(1).toInt(16)
+        return Color(
+            red = ((rgb ushr 16) and 0xFF) / 255f,
+            green = ((rgb ushr 8) and 0xFF) / 255f,
+            blue = (rgb and 0xFF) / 255f,
+        )
+    }
+}
+
+/**
+ * Hand-written Compose HSV color picker sheet with saturation/value canvas, hue bar,
+ * and validated `#RRGGBB` hex input (zero external color-picker libraries, §7).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ColorPickerSheet(
+    label: String,
+    initialHex: String,
+    onColorChanged: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val initialHsv = remember(initialHex) { HsvColor.hexToHsv(initialHex) }
+    var hue by remember(initialHex) { mutableFloatStateOf(initialHsv.hue) }
+    var saturation by remember(initialHex) { mutableFloatStateOf(initialHsv.saturation) }
+    var value by remember(initialHex) { mutableFloatStateOf(initialHsv.value) }
+    var hexInput by remember(initialHex) {
+        mutableStateOf(HsvColor.normalizeHex(initialHex) ?: "#FFFFFF")
+    }
+    var hexError by remember(initialHex) { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
+
+    fun applyHsv(newH: Float, newS: Float, newV: Float) {
+        hue = newH.coerceIn(0f, 360f)
+        saturation = newS.coerceIn(0f, 1f)
+        value = newV.coerceIn(0f, 1f)
+        val hex = HsvColor.hsvToHex(hue, saturation, value)
+        hexInput = hex
+        hexError = null
+        onColorChanged(hex)
+    }
+
+    val previewColor = HsvColor.hsvToComposeColor(hue, saturation, value)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianTokens.Surface,
+        contentColor = ObsidianTokens.TextPrimary,
+        scrimColor = ObsidianTokens.GlassScrim,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(previewColor)
+                        .border(1.dp, ObsidianTokens.HairlineBorderStrong, RoundedCornerShape(8.dp)),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ObsidianTokens.TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = "Done",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ObsidianTokens.TextPrimary,
+                    )
+                }
+            }
+
+            // Functional HSV Saturation / Value canvas (sole color field alongside the preview swatch).
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(192.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.dp, ObsidianTokens.HairlineBorder, RoundedCornerShape(10.dp))
+                    .testTag("color_picker_sv_canvas")
+                    .semantics { contentDescription = "$label saturation and brightness picker" }
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            val s = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            val v = 1f - (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            applyHsv(hue, s, v)
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, _ ->
+                            change.consume()
+                            val s = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            val v = 1f - (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            applyHsv(hue, s, v)
+                        }
+                    },
+            ) {
+                val pureHue = HsvColor.hsvToComposeColor(hue, 1f, 1f)
+                drawRect(color = pureHue)
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(Color.White, Color.Transparent),
+                    ),
+                )
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black),
+                    ),
+                )
+                val cx = saturation * size.width
+                val cy = (1f - value) * size.height
+                drawCircle(
+                    color = Color.Black,
+                    radius = 9.dp.toPx(),
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 2.dp.toPx()),
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 7.5.dp.toPx(),
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+            }
+
+            // Hue slider bar with full 48 dp touch height.
+            val hueStops = remember {
+                listOf(
+                    Color(0xFFFF0000),
+                    Color(0xFFFFFF00),
+                    Color(0xFF00FF00),
+                    Color(0xFF00FFFF),
+                    Color(0xFF0000FF),
+                    Color(0xFFFF00FF),
+                    Color(0xFFFF0000),
+                )
+            }
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("color_picker_hue_bar")
+                    .semantics { contentDescription = "$label hue slider" }
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            val newHue = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f) * 360f
+                            applyHsv(newHue, saturation, value)
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, _ ->
+                            change.consume()
+                            val newHue = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f) * 360f
+                            applyHsv(newHue, saturation, value)
+                        }
+                    },
+            ) {
+                val barHeight = 22.dp.toPx()
+                val top = (size.height - barHeight) / 2f
+                val corner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(colors = hueStops),
+                    topLeft = Offset(0f, top),
+                    size = Size(size.width, barHeight),
+                    cornerRadius = corner,
+                )
+                drawRoundRect(
+                    color = ObsidianTokens.HairlineBorder,
+                    topLeft = Offset(0f, top),
+                    size = Size(size.width, barHeight),
+                    cornerRadius = corner,
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+                val thumbX = (hue / 360f).coerceIn(0f, 1f) * size.width
+                val thumbWidth = 6.dp.toPx()
+                val thumbHeight = 30.dp.toPx()
+                drawRoundRect(
+                    color = ObsidianTokens.TextPrimary,
+                    topLeft = Offset((thumbX - thumbWidth / 2f).coerceIn(0f, size.width - thumbWidth), (size.height - thumbHeight) / 2f),
+                    size = Size(thumbWidth, thumbHeight),
+                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                )
+            }
+
+            OutlinedTextField(
+                value = hexInput,
+                onValueChange = { raw ->
+                    hexInput = raw
+                    val normalized = HsvColor.normalizeHex(raw)
+                    if (normalized != null) {
+                        val parsed = HsvColor.hexToHsv(normalized)
+                        hue = parsed.hue
+                        saturation = parsed.saturation
+                        value = parsed.value
+                        hexError = null
+                        onColorChanged(normalized)
+                    } else {
+                        hexError = "Enter a 6-digit hex color (e.g. #FFB060)."
+                    }
+                },
+                label = { Text("Hex color") },
+                textStyle = ObsidianMonoStyle.copy(color = ObsidianTokens.TextPrimary),
+                singleLine = true,
+                isError = hexError != null,
+                supportingText = hexError?.let { msg ->
+                    {
+                        Text(
+                            text = msg,
+                            color = ObsidianTokens.ErrorText,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Characters,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { focusManager.clearFocus() },
+                ),
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = ObsidianTokens.HairlineBorderStrong,
+                    unfocusedBorderColor = ObsidianTokens.HairlineBorder,
+                    errorBorderColor = ObsidianTokens.Error,
+                    focusedTextColor = ObsidianTokens.TextPrimary,
+                    unfocusedTextColor = ObsidianTokens.TextPrimary,
+                    focusedLabelColor = ObsidianTokens.TextSecondary,
+                    unfocusedLabelColor = ObsidianTokens.TextSecondary,
+                    cursorColor = ObsidianTokens.TextPrimary,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("color_picker_hex_input"),
+            )
+        }
+    }
+}

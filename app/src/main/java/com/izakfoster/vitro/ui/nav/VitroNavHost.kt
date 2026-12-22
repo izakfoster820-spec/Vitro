@@ -2,13 +2,17 @@ package com.izakfoster.vitro.ui.nav
 
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
@@ -19,7 +23,8 @@ import com.izakfoster.vitro.ui.library.LibraryViewModel
 import com.izakfoster.vitro.ui.library.StagedImportItem
 import com.izakfoster.vitro.ui.settings.SettingsScreen
 import com.izakfoster.vitro.ui.settings.SettingsViewModel
-import com.izakfoster.vitro.ui.studio.StudioPlaceholderScreen
+import com.izakfoster.vitro.ui.studio.StudioScreen
+import com.izakfoster.vitro.ui.studio.StudioViewModel
 import kotlinx.coroutines.flow.Flow
 
 @Composable
@@ -32,6 +37,7 @@ fun VitroNavHost(
         configuration = VitroNavSavedStateConfiguration,
         VitroDestination.Library,
     )
+    val entryStoreHolder: NavEntryViewModelStoreHolder = viewModel()
 
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     val gridColumns = when {
@@ -73,6 +79,15 @@ fun VitroNavHost(
         },
     )
 
+    val currentTop = backStack.lastOrNull()
+    var previousTop by remember { mutableStateOf<NavKey?>(currentTop) }
+    LaunchedEffect(currentTop) {
+        if (currentTop == VitroDestination.Library && previousTop is VitroDestination.Studio) {
+            libraryViewModel.refreshAll()
+        }
+        previousTop = currentTop
+    }
+
     LaunchedEffect(incomingStagedImports, libraryViewModel) {
         incomingStagedImports.collect { batch ->
             if (batch.isNotEmpty()) {
@@ -112,19 +127,34 @@ fun VitroNavHost(
             }
 
             entry<VitroDestination.Studio> { destination ->
-                val libState by libraryViewModel.uiState.collectAsStateWithLifecycle()
-                val packageName = remember(destination.packageId, libState.packages) {
-                    libState.packages.firstOrNull { it.id == destination.packageId }?.manifest?.name
-                        ?: destination.packageId
+                val context = LocalContext.current
+                val entryOwner = remember(entryStoreHolder, destination) {
+                    entryStoreHolder.getOrCreateOwner(destination)
                 }
-                val presetName = remember(destination.presetId, libState.presets) {
-                    destination.presetId?.let { pid ->
-                        libState.presets.firstOrNull { it.preset.id == pid }?.preset?.name
+                DisposableEffect(entryStoreHolder, destination) {
+                    onDispose {
+                        if (destination !in backStack) {
+                            entryStoreHolder.clearStore(destination)
+                        }
                     }
                 }
-                StudioPlaceholderScreen(
-                    packageName = packageName,
-                    presetName = presetName,
+                val studioViewModel: StudioViewModel = viewModel(
+                    viewModelStoreOwner = entryOwner,
+                    key = "${destination.packageId}:${destination.presetId.orEmpty()}",
+                    factory = remember(appGraph, destination.packageId, destination.presetId, context) {
+                        StudioViewModel.factory(
+                            context = context,
+                            packageId = destination.packageId,
+                            presetId = destination.presetId,
+                            packageStore = appGraph.packageStore,
+                            presetStore = appGraph.presetStore,
+                            settingsStore = appGraph.settingsStore,
+                            activeConfigStore = appGraph.activeConfigStore,
+                        )
+                    },
+                )
+                StudioScreen(
+                    viewModel = studioViewModel,
                     onBack = {
                         if (backStack.size > 1) {
                             backStack.removeLastOrNull()

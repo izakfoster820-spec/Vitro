@@ -118,6 +118,35 @@ object VitroIcons {
         }
     }
 
+    val Reset: ImageVector by lazy {
+        strokeIcon("Reset") {
+            moveTo(5f, 12f)
+            arcToRelative(7f, 7f, 0f, isMoreThanHalf = true, isPositiveArc = true, 2.05f, 4.95f)
+            moveTo(5f, 6.5f); lineTo(5f, 12f); lineTo(10.5f, 12f)
+        }
+    }
+
+    val Unlock: ImageVector by lazy {
+        strokeIcon("Unlock") {
+            moveTo(6f, 11f); lineTo(18f, 11f); lineTo(18f, 20f); lineTo(6f, 20f); close()
+            moveTo(8.5f, 11f); lineTo(8.5f, 7.5f)
+            arcToRelative(3.5f, 3.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 6.7f, -1.4f)
+            moveTo(12f, 14.5f); lineTo(12f, 16.5f)
+        }
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        strokeIcon("ChevronDown") {
+            moveTo(6f, 9f); lineTo(12f, 15f); lineTo(18f, 9f)
+        }
+    }
+
+    val ChevronUp: ImageVector by lazy {
+        strokeIcon("ChevronUp") {
+            moveTo(6f, 15f); lineTo(12f, 9f); lineTo(18f, 15f)
+        }
+    }
+
     private fun strokeIcon(
         name: String,
         strokeWidth: Float = 1.6f,
