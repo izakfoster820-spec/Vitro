@@ -252,12 +252,18 @@ class PackageImportInstrumentedTest {
 
     @Test
     fun textureDimensionBombAndOverBudgetAreRejectedWithoutOom() {
-        val bombResult = importer.importArchive(packAssetFixture("png_dimension_bomb"))
+        android.util.Log.i("VitroDiag", "step1: packing png_dimension_bomb")
+        val bombVtr = packAssetFixture("png_dimension_bomb")
+        android.util.Log.i("VitroDiag", "step2: importing png_dimension_bomb (${bombVtr.length()} bytes)")
+        val bombResult = importer.importArchive(bombVtr)
+        android.util.Log.i("VitroDiag", "step3: bombResult=$bombResult")
         assertTrue("Expected E601, got $bombResult", bombResult is ImportResult.Failed)
         assertEquals("E601", (bombResult as ImportResult.Failed).error.code)
         assertEquals(Stage.TEXTURE, bombResult.error.stage)
 
+        android.util.Log.i("VitroDiag", "step4: creating 2048x2048 PNG")
         val png2048 = createSolidPng(2048, 2048, 60, 120, 180, 255)
+        android.util.Log.i("VitroDiag", "step5: packing texture_over_budget (png=${png2048.size} bytes)")
         val overBudgetVtr = packAssetFixture(
             fixtureName = "texture_over_budget",
             extraEntries = mapOf(
@@ -268,7 +274,9 @@ class PackageImportInstrumentedTest {
                 "textures/tex_e.png" to png2048,
             ),
         )
+        android.util.Log.i("VitroDiag", "step6: importing texture_over_budget (${overBudgetVtr.length()} bytes)")
         val budgetResult = importer.importArchive(overBudgetVtr)
+        android.util.Log.i("VitroDiag", "step7: budgetResult=$budgetResult")
         assertTrue("Expected E602, got $budgetResult", budgetResult is ImportResult.Failed)
         assertEquals("E602", (budgetResult as ImportResult.Failed).error.code)
         assertEquals(Stage.TEXTURE, budgetResult.error.stage)
