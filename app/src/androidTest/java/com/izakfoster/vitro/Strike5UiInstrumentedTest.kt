@@ -161,9 +161,20 @@ class Strike5UiInstrumentedTest {
 
         val clipboardText = InstrumentationRegistry.getInstrumentation().let { inst ->
             var text: String? = null
-            inst.runOnMainSync {
-                val cm = targetContext.getSystemService(ClipboardManager::class.java)
-                text = cm?.primaryClip?.getItemAt(0)?.text?.toString()
+            val startMs = System.currentTimeMillis()
+            val deadlineMs = startMs + 5_000L
+            var nudgedFocus = false
+            while (System.currentTimeMillis() <= deadlineMs) {
+                inst.runOnMainSync {
+                    val cm = targetContext.getSystemService(ClipboardManager::class.java)
+                    text = cm?.primaryClip?.getItemAt(0)?.text?.toString()
+                }
+                if (text != null) break
+                if (!nudgedFocus && System.currentTimeMillis() - startMs >= 1_000L) {
+                    nudgedFocus = true
+                    composeRule.onNodeWithText("Compile (E401)").performClick()
+                }
+                Thread.sleep(100L)
             }
             text
         }
