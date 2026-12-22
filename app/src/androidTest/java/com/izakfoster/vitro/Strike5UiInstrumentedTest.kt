@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -150,7 +153,8 @@ class Strike5UiInstrumentedTest {
 
         composeRule.onNodeWithText("Compile (E401)").assertIsDisplayed()
         composeRule.onNodeWithText("scene.frag:12", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithText("undeclaredIdentifier", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("vec3 col = undeclaredIdentifier * 0.5;", substring = true)
+            .assertIsDisplayed()
 
         composeRule.onNodeWithText("Copy report").performScrollTo().performClick()
         composeRule.onNodeWithText("Copied").assertIsDisplayed()
@@ -200,9 +204,15 @@ class Strike5UiInstrumentedTest {
             composeRule.onAllNodesWithText("Replace package?").fetchSemanticsNodes().isNotEmpty()
         }
 
-        composeRule.onNodeWithText("v1.0.0").assertIsDisplayed()
-        composeRule.onNodeWithText("v1.1.0").assertIsDisplayed()
-        composeRule.onNodeWithText("Replace").performClick()
+        composeRule.onNode(
+            hasText("v1.0.0") and hasAnyAncestor(isDialog()),
+        ).assertIsDisplayed()
+        composeRule.onNode(
+            hasText("v1.1.0") and hasAnyAncestor(isDialog()),
+        ).assertIsDisplayed()
+        composeRule.onNode(
+            hasText("Replace") and hasAnyAncestor(isDialog()),
+        ).performClick()
 
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             packageStore.getInstalled("valid-min")?.manifest?.version == "1.1.0"
