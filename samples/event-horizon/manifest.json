@@ -2,9 +2,9 @@
   "schema": 1,
   "id": "event-horizon",
   "name": "Event Horizon",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Vitro",
-  "description": "Relativistic 3D black hole with Schwarzschild gravitational lensing, volumetric Keplerian accretion disk, and deep-space starfield.",
+  "description": "Relativistic 3D black hole with Schwarzschild gravitational lensing, tightly-wrapped Keplerian accretion disk, cinematic unlock camera sweep, and deep-space starfield.",
   "license": "MIT",
   "post": {
     "exposure": 1.05,
@@ -115,7 +115,7 @@
       "type": "float",
       "label": "Viewing angle",
       "group": "Camera & Space",
-      "default": 0.16,
+      "default": 0.15,
       "min": -0.55,
       "max": 0.55,
       "step": 0.01
@@ -162,7 +162,7 @@
         "pDiskBrightness": 1.25,
         "pDoppler": 0.75,
         "pDistance": 9.5,
-        "pInclination": 0.16,
+        "pInclination": 0.15,
         "pStarDensity": 1.0,
         "pNebula": 0.55,
         "pUnlockSweep": true
@@ -181,7 +181,7 @@
         "pDiskBrightness": 1.4,
         "pDoppler": 1.0,
         "pDistance": 9.0,
-        "pInclination": 0.2,
+        "pInclination": 0.18,
         "pStarDensity": 1.15,
         "pNebula": 0.7,
         "pUnlockSweep": true
@@ -199,8 +199,8 @@
         "pDiskDensity": 1.3,
         "pDiskBrightness": 1.35,
         "pDoppler": 0.9,
-        "pDistance": 8.2,
-        "pInclination": 0.12,
+        "pDistance": 8.4,
+        "pInclination": 0.14,
         "pStarDensity": 0.9,
         "pNebula": 0.8,
         "pUnlockSweep": true
@@ -219,7 +219,7 @@
         "pDiskBrightness": 1.05,
         "pDoppler": 0.45,
         "pDistance": 10.5,
-        "pInclination": 0.14,
+        "pInclination": 0.16,
         "pStarDensity": 0.75,
         "pNebula": 0.25,
         "pUnlockSweep": true

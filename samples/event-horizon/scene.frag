@@ -122,34 +122,37 @@ vec4 shadeDiskHit(
 ) {
     float r = length(hitPos.xz);
     float uRad = clamp((r - rIn) / max(rOut - rIn, 1e-4), 0.0, 1.0);
-    float radialMask = smoothstep(0.0, 0.07, uRad) * pow(max(1.0 - smoothstep(0.32, 1.0, uRad), 0.0), 1.55);
+    // Tight plunging-region edge anchored directly against the photon sphere (zero detached gap)
+    float innerEdge = smoothstep(0.0, 0.025, uRad);
+    float outerEdge = pow(max(1.0 - smoothstep(0.32, 1.0, uRad), 0.0), 1.55);
+    float radialMask = innerEdge * outerEdge;
     if (radialMask <= 1e-4) {
         return vec4(0.0);
     }
 
     // Seamless logarithmic spiral Keplerian shear (zero atan seam, stable at large uTime)
     float rNorm = max(r / max(rs, 1e-4), 1.0);
-    float spiral = log(rNorm) * 3.50;
+    float spiral = log(rNorm) * 3.55;
     vec2 diskCoord = hitPos.xz / max(rs, 1e-4);
 
     float slowAngle = mod(uTime * 0.22 * pSpin, TAU);
-    float fastAngle = mod(uTime * 0.54 * pSpin, TAU);
+    float fastAngle = mod(uTime * 0.56 * pSpin, TAU);
     vec2 qOuter = rot2(slowAngle + spiral) * diskCoord;
-    vec2 qInner = rot2(fastAngle + spiral * 1.35) * diskCoord;
+    vec2 qInner = rot2(fastAngle + spiral * 1.40) * diskCoord;
 
     float plasma = fbm2(qOuter * 1.45 + vec2(0.0, rNorm * 0.55), fbmOctaves);
     float fine = noise2(qInner * 3.6 - vec2(rNorm * 1.35, 0.0));
-    float innerBlend = pow(max(1.0 - uRad, 0.0), 1.25);
-    float swirl = mix(plasma, plasma * 0.58 + fine * 0.42, innerBlend);
+    float innerBlend = pow(max(1.0 - uRad, 0.0), 1.20);
+    float swirl = mix(plasma, plasma * 0.56 + fine * 0.44, innerBlend);
 
-    // Crisp fibrous plasma streaks, glowing hot knots, and incandescent ISCO rim
-    float ridgeA = 1.0 - abs(sin(rNorm * 8.4 - swirl * 6.2));
-    float ridgeB = 1.0 - abs(sin(rNorm * 15.8 + fine * 4.8 - plasma * 3.2));
+    // Crisp fibrous plasma streaks, hot knots, and bright plunging-region corona
+    float ridgeA = 1.0 - abs(sin(rNorm * 8.6 - swirl * 6.2));
+    float ridgeB = 1.0 - abs(sin(rNorm * 16.0 + fine * 4.8 - plasma * 3.2));
     float strands = pow(max(ridgeA, 0.0), 1.65) * 0.62 + pow(max(ridgeB, 0.0), 2.1) * 0.38;
-    float filament = mix(0.20, 1.12, smoothstep(0.16, 0.86, swirl));
-    float hotKnots = pow(max(plasma * fine * 1.55, 0.0), 2.5) * (1.0 - uRad * 0.72);
-    float innerRim = exp(-uRad * 11.5) * 0.85;
-    float density = radialMask * (filament * (0.48 + 0.68 * strands) + hotKnots * 0.70 + innerRim) * pDiskDensity;
+    float filament = mix(0.22, 1.12, smoothstep(0.16, 0.86, swirl));
+    float hotKnots = pow(max(plasma * fine * 1.55, 0.0), 2.45) * (1.0 - uRad * 0.72);
+    float plungingCorona = exp(-uRad * 7.5) * 1.05;
+    float density = radialMask * (filament * (0.48 + 0.68 * strands) + hotKnots * 0.68 + plungingCorona) * pDiskDensity;
 
     // Relativistic Doppler beaming
     vec3 tangent = safeNorm(vec3(-hitPos.z, 0.0, hitPos.x));
@@ -158,21 +161,22 @@ vec4 shadeDiskHit(
     float dopplerGain = pow(clamp((1.0 + beta * vLos) / max(1.0 - beta * vLos, 0.24), 0.26, 3.3), 0.90);
 
     // Direct user pCoreColor -> pOuterColor gradient + subtle mood bias
-    float temp = pow(max(1.0 - uRad, 0.0), 1.55);
-    vec3 col = applyMoodBias(mix(pOuterColor, pCoreColor, smoothstep(0.06, 0.92, temp)), pPalette, temp);
+    float temp = pow(max(1.0 - uRad, 0.0), 1.48);
+    vec3 col = applyMoodBias(mix(pOuterColor, pCoreColor, smoothstep(0.06, 0.90, temp)), pPalette, temp);
     col = mix(col, pCoreColor * vec3(1.10, 1.14, 1.24), clamp(vLos * pDoppler * 0.28, 0.0, 0.36));
     col = mix(col, pOuterColor * vec3(0.95, 0.62, 0.44), clamp(-vLos * pDoppler * 0.34, 0.0, 0.44));
 
     // Unlock pulse outward relativistic ripple
     float pulseWave = 0.0;
     if (uUnlockPulse > 0.001) {
-        float waveR = mix(0.05, 0.95, clamp(1.0 - uUnlockPulse, 0.0, 1.0));
-        pulseWave = uUnlockPulse * (0.26 + 0.74 * exp(-pow((uRad - waveR) * 6.5, 2.0)));
+        float waveR = mix(0.04, 0.95, clamp(1.0 - uUnlockPulse, 0.0, 1.0));
+        pulseWave = uUnlockPulse * (0.28 + 0.72 * exp(-pow((uRad - waveR) * 6.5, 2.0)));
     }
 
-    float gain = pDiskBrightness * dopplerGain * (0.32 + 2.45 * temp + hotKnots * 1.45 + innerRim * 0.90)
+    float gain = pDiskBrightness * dopplerGain * (0.32 + 2.35 * temp + hotKnots * 1.40 + plungingCorona * 0.78)
                * lockedCalm * (1.0 + pulseWave * 0.55);
-    return vec4(col * gain * density, clamp(density * 0.74, 0.0, 0.95));
+    float alpha = clamp(density * 0.78 + plungingCorona * radialMask * 0.35, 0.0, 0.97);
+    return vec4(col * gain * density, alpha);
 }
 
 vec3 starLayer3D(vec3 dir, float scale, float threshold, float sharpness, float seed) {
@@ -191,7 +195,7 @@ vec3 starLayer3D(vec3 dir, float scale, float threshold, float sharpness, float 
     return starCol * mix(0.20, 2.5, mag) * star;
 }
 
-vec3 sampleDeepSpace(vec3 escDir) {
+vec3 sampleDeepSpace(vec3 escDir, float starOcc) {
     vec3 col = vec3(0.0022, 0.0026, 0.0044);
 
     if (pNebula > 0.001) {
@@ -218,17 +222,17 @@ vec3 sampleDeepSpace(vec3 escDir) {
         vec3 nebCol = mix(nebB, nebA, smoothstep(0.25, 0.80, cloud));
         float nebAmt = band * smoothstep(0.22, 0.84, cloud) * (1.0 - 0.56 * dustLane);
         float wideGlow = (0.14 + 0.34 * cloud) * exp(-abs(gDir.y) * 1.9);
-        col += nebCol * (nebAmt * 1.45 + wideGlow * 0.42) * pNebula;
+        col += nebCol * (nebAmt * 1.45 + wideGlow * 0.42) * pNebula * mix(0.25, 1.0, starOcc);
     }
 
-    if (pStarDensity > 0.001) {
+    if (pStarDensity > 0.001 && starOcc > 0.005) {
         float df = clamp(pStarDensity, 0.0, 2.0);
         float t0 = clamp(0.952 - 0.032 * df, 0.85, 0.992);
         float t1 = clamp(0.966 - 0.028 * df, 0.88, 0.995);
         vec3 d1 = safeNorm(mat3(0.36, -0.80, 0.48, 0.80, 0.00, -0.60, 0.48, 0.60, 0.64) * escDir);
         vec3 stars = starLayer3D(escDir, 58.0, t0, 155.0, 11.3)
                    + starLayer3D(d1, 108.0, t1, 235.0, 37.7) * 0.85;
-        col += stars * clamp(0.55 + 0.45 * df, 0.0, 1.8);
+        col += stars * clamp(0.55 + 0.45 * df, 0.0, 1.8) * starOcc;
     }
 
     return col;
@@ -241,18 +245,23 @@ void main() {
     float rs = 0.78 * pMass;
     float gravCoeff = 1.5 * rs * pLensing;
     float rPhoton = max(rs * 1.05, gravCoeff);
-    float rIn = rs * 2.15;
-    float rOut = rs * 6.40;
+    // Anchor inner luminous plasma tightly against the photon sphere to eliminate any hollow star gap
+    float rIn = max(rs * 1.12, rPhoton * 1.02);
+    float rOut = rs * 6.20;
 
-    // Wake / unlock choreography & 3D orbital camera anchored on (0, 0, 0)
+    // Dramatic Lock-to-Home 3D camera sweep + Studio Simulate Unlock camera arc
     float lockEase = smoothstep(0.0, 1.0, clamp(uLockState, 0.0, 1.0));
-    float lockedAmt = (1.0 - lockEase) * (pUnlockSweep ? 1.0 : 0.0);
-    float lockedCalm = 1.0 - 0.18 * lockedAmt;
+    float sweepOn = pUnlockSweep ? 1.0 : 0.0;
+    float lockedAmt = (1.0 - lockEase) * sweepOn;
+    float pulseArc = clamp(uUnlockPulse, 0.0, 1.0) * sweepOn;
+    float lockedCalm = 1.0 - 0.20 * lockedAmt;
 
     float scrollOffset = uScroll - 0.5;
-    float yaw = uGyro.x * 0.42 + scrollOffset * 0.65 - 0.52 * lockedAmt;
-    float pitch = clamp(pInclination + uGyro.y * 0.28 + 0.19 * lockedAmt, -0.85, 0.85);
-    float camDist = max(pDistance - 1.05 * lockedAmt, rs * 4.2);
+    // Lock Screen: rotated yaw (-42 deg), steeper vantage (+25 deg), counter-tilted roll (-6 deg), closer framing
+    // Home Screen: iconic low edge-on Interstellar angle with heroic ~21 deg diagonal cinema roll
+    float yaw = uGyro.x * 0.42 + scrollOffset * 0.65 - 0.74 * lockedAmt + 0.22 * pulseArc;
+    float pitch = clamp(pInclination + uGyro.y * 0.28 + 0.44 * lockedAmt + 0.09 * pulseArc, -0.85, 0.92);
+    float camDist = max(pDistance - 1.25 * lockedAmt - 0.65 * pulseArc, rs * 4.2);
 
     float cosP = cos(pitch);
     vec3 ro = vec3(camDist * cosP * sin(yaw), camDist * sin(pitch), camDist * cosP * cos(yaw));
@@ -260,14 +269,14 @@ void main() {
     vec3 baseRight = safeNorm(cross(forward, vec3(0.0, 1.0, 0.0)));
     vec3 baseUp = safeNorm(cross(baseRight, forward));
 
-    float roll = 0.20 - 0.08 * lockedAmt - scrollOffset * 0.06;
+    float roll = 0.37 - 0.48 * lockedAmt - 0.12 * pulseArc - scrollOffset * 0.06;
     float cr = cos(roll);
     float sr = sin(roll);
     vec3 right = baseRight * cr + baseUp * sr;
     vec3 up = -baseRight * sr + baseUp * cr;
     vec3 rd = safeNorm(right * p.x + up * p.y + forward * 0.92);
 
-    // Step budgets: Battery = 38, Balanced = 52, Ultra = 68
+    // Exact fast step budgets preserved from v1.1.0 (Battery = 38, Balanced = 52, Ultra = 68)
     int maxSteps = 52;
     float farScale = 0.185;
     float nearScale = 0.175;
@@ -340,7 +349,7 @@ void main() {
             float tHit = (abs(denom) > 1e-6) ? clamp(prevPos.y / denom, 0.0, 1.0) : 0.5;
             vec3 hitPos = mix(prevPos, pos, tHit);
             float hitR = length(hitPos.xz);
-            if (hitR > rIn * 0.92 && hitR < rOut * 1.04) {
+            if (hitR > rIn * 0.96 && hitR < rOut * 1.04) {
                 vec3 rayDir = safeNorm(vel);
                 vec4 disk = shadeDiskHit(hitPos, rayDir, rs, rIn, rOut, fbmOctaves, lockedCalm);
                 float crossWeight = clamp(0.50 / max(abs(rayDir.y), 0.18), 0.50, 2.2);
@@ -355,22 +364,24 @@ void main() {
 
     vec3 color = accum;
 
-    // Razor-sharp inner double photon ring & escaped-ray 3D deep space
+    // Razor-sharp inner double photon ring, plunging-corona bridge & occluded near-core starfield
     if (!absorbed) {
         float ringDist = max(minR - rPhoton, 0.0) / max(rs, 1e-4);
         float innerEdge = exp(-ringDist * ((uQuality >= 2) ? 32.0 : 26.0));
-        float secondEdge = exp(-abs(ringDist - 0.13) * 24.0) * 0.45;
-        float corona = exp(-ringDist * 6.5) * 0.18;
+        float secondEdge = exp(-abs(ringDist - 0.11) * 26.0) * 0.52;
+        float coronaBridge = exp(-ringDist * 4.2) * 0.34;
 
         float ringDoppler = clamp(1.0 + 0.30 * minDoppler * pDoppler, 0.52, 1.60);
-        float pulseShimmer = 1.0 + uUnlockPulse * (pUnlockSweep ? 0.58 : 0.26);
+        float pulseShimmer = 1.0 + uUnlockPulse * (pUnlockSweep ? 0.62 : 0.26);
         vec3 photonCol = applyMoodBias(pCoreColor, pPalette, 1.0);
-        float ringEnergy = (innerEdge * 2.55 + secondEdge * 1.15 + corona * 0.65)
-                         * pDiskBrightness * ringDoppler * lockedCalm * pulseShimmer;
-        color += transmittance * photonCol * ringEnergy;
+        vec3 bridgeCol = applyMoodBias(mix(pOuterColor, pCoreColor, 0.65), pPalette, 0.8);
+        float ringScale = pDiskBrightness * ringDoppler * lockedCalm * pulseShimmer;
+        color += transmittance * (photonCol * (innerEdge * 2.65 + secondEdge * 1.18) + bridgeCol * coronaBridge) * ringScale;
 
         if (transmittance > 0.02) {
-            color += transmittance * sampleDeepSpace(safeNorm(vel));
+            // Attenuate stray stars tightly around the critical curve / photon ring
+            float starOcc = smoothstep(0.22, 1.45, ringDist);
+            color += transmittance * sampleDeepSpace(safeNorm(vel), starOcc);
         }
     }
 
