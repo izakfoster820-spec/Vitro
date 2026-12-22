@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "unknown-key",
+  "name": "Unknown Key",
+  "version": "1.0.0",
+  "params": [
+    {
+      "id": "pGlow",
+      "type": "float",
+      "label": "Glow",
+      "defualt": 1.0,
+      "min": 0.0,
+      "max": 2.0
+    }
+  ]
+}

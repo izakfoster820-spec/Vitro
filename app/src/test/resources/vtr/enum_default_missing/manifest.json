@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "enum-bad-default",
+  "name": "Enum Default Missing",
+  "version": "1.0.0",
+  "params": [
+    {
+      "id": "pStyle",
+      "type": "enum",
+      "label": "Style",
+      "default": "MissingOption",
+      "options": ["Interstellar", "Cold"]
+    }
+  ]
+}

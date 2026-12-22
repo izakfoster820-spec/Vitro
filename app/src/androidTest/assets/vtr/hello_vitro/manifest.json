@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "id": "hello-vitro",
+  "name": "Hello Vitro",
+  "version": "1.0.0",
+  "author": "Vitro",
+  "description": "Reference procedural HDR shader package demonstrating the Vitro v1.0 .vtr contract.",
+  "license": "MIT",
+  "post": {
+    "exposure": 1.0,
+    "tonemap": "aces",
+    "bloom": {
+      "enabled": true,
+      "threshold": 1.0,
+      "knee": 0.5,
+      "intensity": 0.55,
+      "radius": 0.85
+    }
+  },
+  "params": [
+    {
+      "id": "pRingGlow",
+      "type": "float",
+      "label": "Ring glow",
+      "group": "Light",
+      "default": 1.4,
+      "min": 0.2,
+      "max": 3.5,
+      "step": 0.05
+    },
+    {
+      "id": "pAccent",
+      "type": "color",
+      "label": "Accent tint",
+      "group": "Light",
+      "default": "#FF9E57"
+    },
+    {
+      "id": "pPulseReact",
+      "type": "bool",
+      "label": "Unlock pulse",
+      "group": "Motion",
+      "default": true
+    },
+    {
+      "id": "pPalette",
+      "type": "enum",
+      "label": "Palette",
+      "group": "Light",
+      "default": "Obsidian",
+      "options": ["Obsidian", "Cobalt", "Ember"]
+    }
+  ],
+  "presets": [
+    {
+      "name": "Obsidian Ring",
+      "values": {
+        "pRingGlow": 1.4,
+        "pAccent": "#FF9E57",
+        "pPulseReact": true,
+        "pPalette": "Obsidian"
+      }
+    },
+    {
+      "name": "Deep Cobalt",
+      "values": {
+        "pRingGlow": 2.0,
+        "pAccent": "#6CB8FF",
+        "pPulseReact": true,
+        "pPalette": "Cobalt"
+      }
+    }
+  ]
+}

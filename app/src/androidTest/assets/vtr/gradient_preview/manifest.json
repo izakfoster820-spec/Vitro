@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "gradient-preview",
+  "name": "Gradient Preview",
+  "version": "1.0.0",
+  "post": {
+    "exposure": 1.0,
+    "tonemap": "aces",
+    "bloom": { "enabled": false }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "type-mismatch",
+  "name": "Type Mismatch",
+  "version": "1.0.0",
+  "params": [
+    {
+      "id": "pTint",
+      "type": "color",
+      "label": "Tint",
+      "default": "#FF8800"
+    }
+  ]
+}

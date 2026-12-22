@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "id": "valid-full",
+  "name": "Valid Full Package",
+  "version": "1.0.0",
+  "author": "Vitro Tests",
+  "description": "Exercises all param types, textures, post settings, and built-in presets.",
+  "license": "MIT",
+  "post": {
+    "exposure": 1.1,
+    "tonemap": "aces",
+    "bloom": {
+      "enabled": true,
+      "threshold": 1.0,
+      "knee": 0.5,
+      "intensity": 0.6,
+      "radius": 0.85
+    }
+  },
+  "textures": [
+    {
+      "uniform": "tPlasma",
+      "file": "textures/plasma.png",
+      "colorSpace": "srgb",
+      "filter": "linear",
+      "wrap": "repeat",
+      "mipmaps": true
+    },
+    {
+      "uniform": "tNoise",
+      "file": "textures/noise.png",
+      "colorSpace": "linear",
+      "filter": "nearest",
+      "wrap": "clamp",
+      "mipmaps": false
+    }
+  ],
+  "params": [
+    {
+      "id": "pDiskGlow",
+      "type": "float",
+      "label": "Disk glow",
+      "group": "Accretion",
+      "default": 1.2,
+      "min": 0.0,
+      "max": 4.0,
+      "step": 0.01
+    },
+    {
+      "id": "pDiskTint",
+      "type": "color",
+      "label": "Disk tint",
+      "group": "Accretion",
+      "default": "#FFB060"
+    },
+    {
+      "id": "pLensing",
+      "type": "bool",
+      "label": "Lensing",
+      "default": true
+    },
+    {
+      "id": "pStyle",
+      "type": "enum",
+      "label": "Style",
+      "default": "Interstellar",
+      "options": ["Interstellar", "Cold", "Infrared"]
+    }
+  ],
+  "presets": [
+    {
+      "name": "Gargantua",
+      "values": {
+        "pDiskGlow": 2,
+        "pDiskTint": "#FFC890",
+        "pLensing": true,
+        "pStyle": "Interstellar"
+      }
+    }
+  ]
+}

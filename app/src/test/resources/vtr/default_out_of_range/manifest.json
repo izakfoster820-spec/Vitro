@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "default-oor",
+  "name": "Default Out Of Range",
+  "version": "1.0.0",
+  "params": [
+    {
+      "id": "pGlow",
+      "type": "float",
+      "label": "Glow",
+      "default": 5.5,
+      "min": 0.0,
+      "max": 4.0
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "schema": 2,
+  "id": "future-schema",
+  "name": "Future Schema",
+  "version": "2.0.0",
+  "futureFeatureFlag": true
+}

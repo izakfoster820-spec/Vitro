@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "png-bomb",
+  "name": "PNG Dimension Bomb",
+  "version": "1.0.0",
+  "textures": [
+    {
+      "uniform": "tBomb",
+      "file": "textures/bomb.png",
+      "colorSpace": "linear"
+    }
+  ]
+}

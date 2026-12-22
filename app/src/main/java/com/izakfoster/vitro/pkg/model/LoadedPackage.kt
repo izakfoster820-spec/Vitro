@@ -1,12 +1,19 @@
 package com.izakfoster.vitro.pkg.model
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlin.math.pow
 
+@Serializable
 enum class TonemapMode {
+    @SerialName("aces")
     ACES,
+
+    @SerialName("filmic")
     FILMIC,
 }
 
+@Serializable
 data class BloomSpec(
     val enabled: Boolean = true,
     val threshold: Float = 1.0f,
@@ -15,28 +22,44 @@ data class BloomSpec(
     val radius: Float = 0.85f,
 )
 
+@Serializable
 data class PostSpec(
     val exposure: Float = 1.0f,
     val tonemap: TonemapMode = TonemapMode.ACES,
     val bloom: BloomSpec = BloomSpec(),
 )
 
+@Serializable
 enum class TextureColorSpace {
+    @SerialName("srgb")
     SRGB,
+
+    @SerialName("linear")
     LINEAR,
 }
 
+@Serializable
 enum class TextureFilter {
+    @SerialName("linear")
     LINEAR,
+
+    @SerialName("nearest")
     NEAREST,
 }
 
+@Serializable
 enum class TextureWrap {
+    @SerialName("repeat")
     REPEAT,
+
+    @SerialName("clamp")
     CLAMP,
+
+    @SerialName("mirror")
     MIRROR,
 }
 
+@Serializable
 data class TextureSpec(
     val uniform: String,
     val file: String,

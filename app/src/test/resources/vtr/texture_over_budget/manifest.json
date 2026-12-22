@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "tex-over-budget",
+  "name": "Texture Over Budget",
+  "version": "1.0.0",
+  "textures": [
+    { "uniform": "tTexA", "file": "textures/tex_a.png", "colorSpace": "linear", "mipmaps": true },
+    { "uniform": "tTexB", "file": "textures/tex_b.png", "colorSpace": "linear", "mipmaps": true },
+    { "uniform": "tTexC", "file": "textures/tex_c.png", "colorSpace": "linear", "mipmaps": true },
+    { "uniform": "tTexD", "file": "textures/tex_d.png", "colorSpace": "linear", "mipmaps": true },
+    { "uniform": "tTexE", "file": "textures/tex_e.png", "colorSpace": "linear", "mipmaps": true }
+  ]
+}
