@@ -2,19 +2,19 @@
   "schema": 1,
   "id": "ink-horizon",
   "name": "Ink Horizon",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "author": "Vitro",
-  "description": "Analytic 3D multi-depth organic turbulent plasma black hole with swirling cosmic filaments, orbital gyroscope parallax, 3D anti-aliased starfield, and a foreground character with pupil gaze tracking, wake blink, and weighted hair physics.",
+  "description": "Relativistic 3D Schwarzschild geodesic black hole with braided turbulent accretion disk, full 2-axis 3D tilt and position controls, 3D anti-aliased starfield, and foreground character with gaze, blink, and hair physics.",
   "license": "MIT",
   "post": {
-    "exposure": 1.0,
+    "exposure": 1.05,
     "tonemap": "aces",
     "bloom": {
       "enabled": true,
-      "threshold": 1.35,
-      "knee": 0.50,
-      "intensity": 0.52,
-      "radius": 0.82
+      "threshold": 1.05,
+      "knee": 0.55,
+      "intensity": 0.72,
+      "radius": 0.85
     }
   },
   "textures": [
@@ -40,14 +40,6 @@
       "colorSpace": "linear",
       "filter": "linear",
       "wrap": "clamp",
-      "mipmaps": false
-    },
-    {
-      "slot": 3,
-      "path": "assets/plasma_silk.webp",
-      "colorSpace": "linear",
-      "filter": "linear",
-      "wrap": "repeat",
       "mipmaps": false
     }
   ],
@@ -84,6 +76,16 @@
       "step": 0.05
     },
     {
+      "id": "pPlasmaGlow",
+      "type": "float",
+      "label": "Plasma glow & bloom",
+      "group": "Atmosphere",
+      "default": 1.05,
+      "min": 0.3,
+      "max": 2.2,
+      "step": 0.05
+    },
+    {
       "id": "pRimGlow",
       "type": "float",
       "label": "Rim & glass glow",
@@ -94,9 +96,109 @@
       "step": 0.05
     },
     {
+      "id": "pPosX",
+      "type": "float",
+      "label": "Position X",
+      "group": "Black Hole",
+      "default": 0.0,
+      "min": -0.6,
+      "max": 0.6,
+      "step": 0.01
+    },
+    {
+      "id": "pPosY",
+      "type": "float",
+      "label": "Position Y",
+      "group": "Black Hole",
+      "default": 0.0,
+      "min": -0.55,
+      "max": 0.55,
+      "step": 0.01
+    },
+    {
+      "id": "pCoreSize",
+      "type": "float",
+      "label": "Black hole mass",
+      "group": "Black Hole",
+      "default": 1.0,
+      "min": 0.45,
+      "max": 1.8,
+      "step": 0.05
+    },
+    {
+      "id": "pDiskScale",
+      "type": "float",
+      "label": "Plasma spread",
+      "group": "Black Hole",
+      "default": 1.0,
+      "min": 0.55,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pDiskRoll",
+      "type": "float",
+      "label": "Disk tilt (roll)",
+      "group": "Black Hole",
+      "default": -20.0,
+      "min": -180.0,
+      "max": 180.0,
+      "step": 1.0
+    },
+    {
+      "id": "pDiskPitch",
+      "type": "float",
+      "label": "Disk angle (pitch)",
+      "group": "Black Hole",
+      "default": -18.0,
+      "min": -75.0,
+      "max": 75.0,
+      "step": 1.0
+    },
+    {
+      "id": "pDiskDensity",
+      "type": "float",
+      "label": "Plasma density",
+      "group": "Plasma",
+      "default": 1.0,
+      "min": 0.35,
+      "max": 1.8,
+      "step": 0.05
+    },
+    {
+      "id": "pPlasmaSpeed",
+      "type": "float",
+      "label": "Plasma speed",
+      "group": "Plasma",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.5,
+      "step": 0.05
+    },
+    {
+      "id": "pLensing",
+      "type": "float",
+      "label": "Gravity lensing",
+      "group": "Plasma",
+      "default": 1.0,
+      "min": 0.4,
+      "max": 1.6,
+      "step": 0.05
+    },
+    {
+      "id": "pDoppler",
+      "type": "float",
+      "label": "Doppler beaming",
+      "group": "Plasma",
+      "default": 0.75,
+      "min": 0.0,
+      "max": 1.5,
+      "step": 0.05
+    },
+    {
       "id": "pCameraDistance",
       "type": "float",
-      "label": "Camera distance",
+      "label": "Camera zoom",
       "group": "Camera & Motion",
       "default": 9.2,
       "min": 6.5,
@@ -127,26 +229,6 @@
       "label": "Unlock transition",
       "group": "Camera & Motion",
       "default": true
-    },
-    {
-      "id": "pCoreSize",
-      "type": "float",
-      "label": "Black sphere size",
-      "group": "Black Hole",
-      "default": 1.0,
-      "min": 0.6,
-      "max": 1.45,
-      "step": 0.05
-    },
-    {
-      "id": "pDiskScale",
-      "type": "float",
-      "label": "Plasma & plume spread",
-      "group": "Black Hole",
-      "default": 1.0,
-      "min": 0.7,
-      "max": 1.55,
-      "step": 0.05
     }
   ],
   "presets": [
@@ -157,13 +239,22 @@
         "pOuterPlasmaColor": "#8A94A6",
         "pInnerPlasmaColor": "#FFFFFF",
         "pBrightness": 1.0,
+        "pPlasmaGlow": 1.05,
         "pRimGlow": 0.8,
+        "pPosX": 0.0,
+        "pPosY": 0.0,
+        "pCoreSize": 1.0,
+        "pDiskScale": 1.0,
+        "pDiskRoll": -20.0,
+        "pDiskPitch": -18.0,
+        "pDiskDensity": 1.0,
+        "pPlasmaSpeed": 1.0,
+        "pLensing": 1.0,
+        "pDoppler": 0.75,
         "pCameraDistance": 9.2,
         "pMotionPreset": "Calm",
         "pPhysicsStrength": 1.0,
-        "pUnlockTransition": true,
-        "pCoreSize": 1.0,
-        "pDiskScale": 1.0
+        "pUnlockTransition": true
       }
     },
     {
@@ -173,13 +264,22 @@
         "pOuterPlasmaColor": "#7436F0",
         "pInnerPlasmaColor": "#B8F4FF",
         "pBrightness": 1.05,
+        "pPlasmaGlow": 1.15,
         "pRimGlow": 0.95,
+        "pPosX": 0.0,
+        "pPosY": 0.0,
+        "pCoreSize": 1.0,
+        "pDiskScale": 1.0,
+        "pDiskRoll": -20.0,
+        "pDiskPitch": -18.0,
+        "pDiskDensity": 1.05,
+        "pPlasmaSpeed": 1.15,
+        "pLensing": 1.0,
+        "pDoppler": 0.8,
         "pCameraDistance": 9.2,
         "pMotionPreset": "Flow",
         "pPhysicsStrength": 1.0,
-        "pUnlockTransition": true,
-        "pCoreSize": 1.0,
-        "pDiskScale": 1.0
+        "pUnlockTransition": true
       }
     },
     {
@@ -189,13 +289,22 @@
         "pOuterPlasmaColor": "#D4781E",
         "pInnerPlasmaColor": "#FFD98E",
         "pBrightness": 1.0,
+        "pPlasmaGlow": 1.1,
         "pRimGlow": 0.9,
+        "pPosX": 0.0,
+        "pPosY": 0.0,
+        "pCoreSize": 1.0,
+        "pDiskScale": 1.0,
+        "pDiskRoll": -20.0,
+        "pDiskPitch": -18.0,
+        "pDiskDensity": 1.0,
+        "pPlasmaSpeed": 1.0,
+        "pLensing": 1.0,
+        "pDoppler": 0.8,
         "pCameraDistance": 9.2,
         "pMotionPreset": "Calm",
         "pPhysicsStrength": 1.0,
-        "pUnlockTransition": true,
-        "pCoreSize": 1.0,
-        "pDiskScale": 1.0
+        "pUnlockTransition": true
       }
     },
     {
@@ -204,14 +313,23 @@
         "pStarColor": "#B6C6DE",
         "pOuterPlasmaColor": "#4E627E",
         "pInnerPlasmaColor": "#C4D4EA",
-        "pBrightness": 0.72,
+        "pBrightness": 0.78,
+        "pPlasmaGlow": 0.85,
         "pRimGlow": 0.58,
+        "pPosX": 0.0,
+        "pPosY": 0.0,
+        "pCoreSize": 1.0,
+        "pDiskScale": 1.0,
+        "pDiskRoll": -20.0,
+        "pDiskPitch": -18.0,
+        "pDiskDensity": 0.85,
+        "pPlasmaSpeed": 0.65,
+        "pLensing": 1.0,
+        "pDoppler": 0.55,
         "pCameraDistance": 9.8,
         "pMotionPreset": "Still",
         "pPhysicsStrength": 0.8,
-        "pUnlockTransition": true,
-        "pCoreSize": 1.0,
-        "pDiskScale": 1.0
+        "pUnlockTransition": true
       }
     }
   ]
