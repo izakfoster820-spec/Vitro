@@ -353,13 +353,55 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Prepare signing keystore (if secrets configured)
+        id: signing
+        env:
+          VITRO_KEYSTORE_BASE64: ${{ secrets.VITRO_KEYSTORE_BASE64 }}
+          VITRO_KEYSTORE_PASSWORD: ${{ secrets.VITRO_KEYSTORE_PASSWORD }}
+          VITRO_KEY_ALIAS: ${{ secrets.VITRO_KEY_ALIAS }}
+          VITRO_KEY_PASSWORD: ${{ secrets.VITRO_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$VITRO_KEYSTORE_BASE64" && -n "$VITRO_KEYSTORE_PASSWORD" && -n "$VITRO_KEY_ALIAS" && -n "$VITRO_KEY_PASSWORD" ]]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/vitro-signing.jks"
+            printf '%s' "$VITRO_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+            test -s "$KEYSTORE_PATH"
+            echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Persistent signing keystore prepared."
+          elif [[ -n "$VITRO_KEYSTORE_BASE64" || -n "$VITRO_KEYSTORE_PASSWORD" || -n "$VITRO_KEY_ALIAS" || -n "$VITRO_KEY_PASSWORD" ]]; then
+            echo "ERROR: Incomplete signing configuration. All four secrets must be set: VITRO_KEYSTORE_BASE64, VITRO_KEYSTORE_PASSWORD, VITRO_KEY_ALIAS, VITRO_KEY_PASSWORD."
+            exit 1
+          else
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Signing secrets not available; falling back to default debug / unsigned release build."
+          fi
+
       - name: Build, test, and lint
+        env:
+          VITRO_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          VITRO_KEYSTORE_PASSWORD: ${{ secrets.VITRO_KEYSTORE_PASSWORD }}
+          VITRO_KEY_ALIAS: ${{ secrets.VITRO_KEY_ALIAS }}
+          VITRO_KEY_PASSWORD: ${{ secrets.VITRO_KEY_PASSWORD }}
         run: ./gradlew assembleDebug assembleRelease testDebugUnitTest lintDebug
 
+      - name: Clean up signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/vitro-signing.jks"
+
       - name: Verify APKs contain zero bundled .vtr packages and no unexpected .so libraries
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
         run: |
+          set -euo pipefail
           DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
-          RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [[ "$SIGNED" == "true" ]]; then
+            RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          else
+            RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          fi
           test -f "$DEBUG_APK"
           test -f "$RELEASE_APK"
           for apk in "$DEBUG_APK" "$RELEASE_APK"; do
@@ -372,6 +414,15 @@ jobs:
             echo "ERROR: $RELEASE_APK contains unexpected native .so libraries."
             exit 1
           fi
+          if [[ "$SIGNED" == "true" ]]; then
+            SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+            BUILD_TOOLS="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            test -x "$BUILD_TOOLS/zipalign"
+            test -x "$BUILD_TOOLS/apksigner"
+            "$BUILD_TOOLS/zipalign" -c -P 16 4 "$RELEASE_APK"
+            "$BUILD_TOOLS/apksigner" verify "$RELEASE_APK"
+            "$BUILD_TOOLS/apksigner" verify "$DEBUG_APK"
+          fi
 
       - name: Verify zero SharedPreferences usages in app/src/main
         run: |
@@ -379,6 +430,14 @@ jobs:
             echo "ERROR: SharedPreferences and MODE_MULTI_PROCESS are forbidden in Vitro."
             exit 1
           fi
+
+      - name: Upload signed release APK
+        if: steps.signing.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitro-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4

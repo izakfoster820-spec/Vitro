@@ -18,7 +18,37 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    fun signingProp(name: String): String? =
+        providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+            ?: providers.gradleProperty(name).orNull?.takeIf { it.isNotBlank() }
+
+    val signingKeystorePath = signingProp("VITRO_KEYSTORE_PATH")
+    val signingStorePassword = signingProp("VITRO_KEYSTORE_PASSWORD")
+    val signingKeyAlias = signingProp("VITRO_KEY_ALIAS")
+    val signingKeyPassword = signingProp("VITRO_KEY_PASSWORD")
+    val signingKeystoreFile = signingKeystorePath?.let { rootProject.file(it) }?.takeIf { it.isFile }
+    val hasPersistentSigning = signingKeystoreFile != null &&
+        signingStorePassword != null &&
+        signingKeyAlias != null &&
+        signingKeyPassword != null
+
+    signingConfigs {
+        if (hasPersistentSigning) {
+            create("release") {
+                storeFile = signingKeystoreFile
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+            }
+        }
+    }
+
     buildTypes {
+        if (hasPersistentSigning) {
+            debug {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -26,6 +56,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
