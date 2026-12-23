@@ -17,7 +17,6 @@ uniform int   uQuality;
 uniform sampler2D uTex0; // girl_open.webp   (1024x1024 sRGB RGBA)
 uniform sampler2D uTex1; // girl_closed.webp (1024x1024 sRGB RGBA)
 uniform sampler2D uTex2; // masks.webp       (512x512 linear RGBA: R=hair, G=blink/sclera, B=lens, A=rim)
-uniform sampler2D uTex3; // ink_brush.webp   (512x512 linear RGBA seamless: R=bristles, G=droplets, B=grain, A=mist)
 
 // ---- Package params ----
 uniform vec3  pStarColor;
@@ -29,6 +28,8 @@ uniform float pCameraDistance;
 uniform int   pMotionPreset;
 uniform float pPhysicsStrength;
 uniform bool  pUnlockTransition;
+uniform float pCoreSize;
+uniform float pDiskScale;
 
 in vec2 vUv;
 out vec4 fragColor;
@@ -48,10 +49,52 @@ float hash21(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
+float hash31(vec3 p3) {
+    p3 = fract(p3 * 0.1031);
+    p3 += dot(p3, p3.zyx + 31.32);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
 vec3 hash33(vec3 p3) {
     p3 = fract(p3 * vec3(0.1031, 0.1030, 0.0973));
     p3 += dot(p3, p3.yxz + 33.33);
     return fract((p3.xxy + p3.yxx) * p3.zyx);
+}
+
+// Smooth quintic 3D value noise (zero textures, zero sin hashes, silky C^2 continuity)
+float noise3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+    float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
+    float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+
+    float nx00 = mix(n000, n100, u.x);
+    float nx10 = mix(n010, n110, u.x);
+    float nx01 = mix(n001, n101, u.x);
+    float nx11 = mix(n011, n111, u.x);
+    float nxy0 = mix(nx00, nx10, u.y);
+    float nxy1 = mix(nx01, nx11, u.y);
+    return mix(nxy0, nxy1, u.z);
+}
+
+// Quality-adaptive silky filament FBM (2 octaves Battery, 3 octaves Balanced/Ultra; zero splatter)
+float silkFbm3(vec3 p) {
+    float v = noise3(p) * 0.62;
+    vec3 q = p * 2.04 + vec3(13.7, -9.2, 5.4);
+    v += noise3(q) * 0.28;
+    if (uQuality >= 1) {
+        v += noise3(q * 2.08 + vec3(-7.3, 11.1, -6.5)) * 0.14;
+        return v * 0.9615;
+    }
+    return v * 1.111;
 }
 
 float motionSpeed(int preset) {
@@ -61,15 +104,24 @@ float motionSpeed(int preset) {
     return 1.42;
 }
 
-// Chroma-preserving 3-stop pigment ramp (prevents ACES Hill whiteout on VoidViolet / EclipseGold)
+// Chroma-preserving 4-stop plasma ramp (deep outer -> vivid outer -> saturated electric mid -> crisp hot core)
+// Preserves rich royal-violet / electric-blue / ice-cyan separation under ACES Hill + Dual-Kawase bloom.
 vec3 plasmaPalette(float temp) {
     float t = clamp(temp, 0.0, 1.0);
-    vec3 deepOuter = pow(max(pOuterPlasmaColor, vec3(1e-4)), vec3(1.12));
-    vec3 midTone = mix(pOuterPlasmaColor, pInnerPlasmaColor, 0.62);
-    vec3 lo = mix(deepOuter, pOuterPlasmaColor, smoothstep(0.0, 0.58, t));
-    vec3 hi = mix(pOuterPlasmaColor, midTone, smoothstep(0.52, 0.90, t));
-    vec3 base = mix(lo, hi, smoothstep(0.48, 0.64, t));
-    return mix(base, pInnerPlasmaColor, smoothstep(0.88, 1.0, t));
+    vec3 outerSafe = max(pOuterPlasmaColor, vec3(1e-4));
+    vec3 innerSafe = max(pInnerPlasmaColor, vec3(1e-4));
+
+    vec3 deepOuter = pow(outerSafe, vec3(1.42)) * 0.78;
+    vec3 vividOuter = pow(outerSafe, vec3(1.08)) * 1.08;
+    // Chroma-boosted electric mid-stop (yields saturated cobalt-azure in VoidViolet, silver in Monochrome, amber in EclipseGold)
+    vec3 midElectric = pow(mix(outerSafe, innerSafe, 0.50), vec3(1.62)) * 1.42;
+    vec3 brightSky = mix(midElectric, innerSafe, 0.62);
+    vec3 hotCore = mix(innerSafe, vec3(1.0), 0.30);
+
+    vec3 c0 = mix(deepOuter, vividOuter, smoothstep(0.0, 0.36, t));
+    vec3 c1 = mix(c0, midElectric, smoothstep(0.32, 0.64, t));
+    vec3 c2 = mix(c1, brightSky, smoothstep(0.60, 0.86, t));
+    return mix(c2, hotCore, smoothstep(0.84, 1.0, t));
 }
 
 // Crisp subtle specular glints across convex round glasses lenses (zero murky fog over eyes)
@@ -165,6 +217,257 @@ vec3 sampleRichStars(vec3 dir, float occ, float motionRate, float minDim) {
     return stars * pBrightness * occ;
 }
 
+// Fast analytic ray-sphere intersection returning (tNear, tFar); tNear > tFar on miss.
+vec2 intersectSphere(vec3 ro, vec3 rd, vec3 center, float radius) {
+    vec3 oc = ro - center;
+    float b = dot(oc, rd);
+    float c = dot(oc, oc) - radius * radius;
+    float h = b * b - c;
+    if (h < 0.0) {
+        return vec2(1e6, -1e6);
+    }
+    float s = sqrt(h);
+    return vec2(-b - s, -b + s);
+}
+
+// Evaluates volumetric plasma density (x), color temperature (y), and optical opacity (z) at 3D point P.
+// Zero atan2 polar seams: uses continuous unit-circle rotated vector embedding + 3D curved manifold coordinates.
+vec3 evaluatePlasma3D(
+    vec3 P,
+    float rH,
+    float dScale,
+    float flowRing,
+    float flowPlume
+) {
+    float rXY2 = dot(P.xy, P.xy);
+    float rXY = sqrt(rXY2 + 1e-8);
+    float r3 = sqrt(rXY2 + P.z * P.z + 1e-8);
+    vec2 uDir = P.xy / rXY;
+
+    // -------------------------------------------------------------------------
+    // PART 1: 3D Cupped Multi-Shell Wrapping Accretion Arc (Left, Bottom, Lower-Right)
+    // -------------------------------------------------------------------------
+    float ringDens = 0.0;
+    float ringTemp = 0.0;
+
+    float dSphere = r3 - rH;
+    // Slightly wider luminous sweep along lower-left and lower-right; tighter sleek arc on upper-left
+    float lowerWeight = smoothstep(0.42, -0.60, uDir.y);
+    float rightSweep = smoothstep(-0.30, 0.72, uDir.x) * smoothstep(0.45, -0.25, uDir.y);
+    float ringW = (0.47 + 0.14 * lowerWeight + 0.10 * rightSweep) * dScale * mix(1.0, rH, 0.30);
+    float uRad = dSphere / max(ringW, 1e-4);
+
+    if (dSphere > -0.04 * rH && uRad < 1.38) {
+        // Warped 3D cupped mid-surface: upper-right tilts behind sphere, lower-left arcs slightly forward
+        float zRing = clamp(-0.18 * P.x - 0.22 * P.y, -0.48 * rH, 0.38 * rH);
+        vec2 jDiff = P.xy - vec2(-0.34, -0.92) * rH;
+        zRing += 0.20 * dScale * exp(-dot(jDiff, jDiff) / max(0.70 * rH * rH, 0.20));
+        float dz = P.z - zRing;
+
+        // Three distinct volumetric depth shells so uGyro tilt reveals genuine 3D thickness & parallax
+        float invSigInner = 1.0 / max(0.068 * dScale, 0.035);
+        float invSigMid   = 1.0 / max(0.145 * dScale, 0.07);
+        float invSigOuter = 1.0 / max(0.245 * dScale, 0.10);
+
+        float zInner = exp(-0.5 * dz * dz * invSigInner * invSigInner);
+        float zMid   = exp(-0.5 * dz * dz * invSigMid * invSigMid);
+        float zOuter = exp(-0.5 * dz * dz * invSigOuter * invSigOuter);
+
+        // Seam-free continuous unit-circle rotation (ZERO atan2 polar seam across 360 deg)
+        float spAngle = 0.85 * log(max(r3 / max(rH, 0.15), 1.0)) - flowRing;
+        float ca = cos(spAngle);
+        float sa = sin(spAngle);
+        vec2 uRot = vec2(uDir.x * ca - uDir.y * sa, uDir.x * sa + uDir.y * ca);
+
+        // Crisp concentric braided silk harp-strings (high ridge-to-trough contrast, zero noise gravel)
+        float fNoise = silkFbm3(vec3(uRot * 1.45, uRad * 2.6 + P.z * 0.65));
+        float rWarp = uRad + (fNoise - 0.5) * 0.11;
+
+        float w1 = 0.5 + 0.5 * sin(rWarp * 36.0 + fNoise * 4.8);
+        float w2 = 0.5 + 0.5 * sin(rWarp * 76.0 - fNoise * 4.2);
+        float fibDetail = pow(w1, 2.2) * 0.62 + pow(w2, 2.6) * 0.38;
+        if (uQuality >= 2) {
+            float w3 = 0.5 + 0.5 * sin(rWarp * 124.0 + silkFbm3(vec3(uRot * 2.4, rWarp * 4.0)) * 3.8);
+            fibDetail = fibDetail * 0.78 + pow(w3, 2.6) * 0.22;
+        }
+        float streakMod = 0.58 + 0.42 * silkFbm3(vec3(uRot * 1.8 + vec2(3.1, -2.4), rWarp * 4.2));
+        float silk = mix(0.11, 1.0, fibDetail) * streakMod;
+
+        // Fade upper-right quadrant behind horizon while keeping left (11:00..8:00), bottom, and right (5:30..2:30) lush
+        float urFade = 1.0 - smoothstep(0.32, 0.86, dot(uDir, normalize(vec2(0.52, 0.85))));
+        float innerCut = smoothstep(-0.015, 0.038, uRad);
+        float outerCut = 1.0 - smoothstep(0.76, 1.32, uRad);
+
+        // Razor-tight hot cyan-white inner lip, lush electric-blue braided band, rich royal-violet outer silk sheath
+        float shellCore  = zInner * exp(-max(uRad, 0.0) * 8.2) * (0.74 + 0.36 * lowerWeight) * mix(0.50, 1.0, w1);
+        float shellMid   = zMid   * smoothstep(0.015, 0.13, uRad) * exp(-pow((uRad - 0.26) / 0.30, 2.0)) * silk;
+        float shellOuter = zOuter * smoothstep(0.16, 0.40, uRad) * exp(-pow((uRad - 0.64) / 0.40, 2.0)) * silk;
+
+        float arcEnv = innerCut * outerCut * urFade * (0.72 + 0.42 * lowerWeight);
+        float dCore  = shellCore  * arcEnv * 1.25;
+        float dMid   = shellMid   * arcEnv * 1.32;
+        float dOuter = shellOuter * arcEnv * 1.28;
+
+        ringDens = dCore + dMid + dOuter;
+        if (ringDens > 1e-4) {
+            ringTemp = (dCore * 0.94 + dMid * (0.50 + 0.26 * w1) + dOuter * (0.14 + 0.18 * fibDetail))
+                     / max(ringDens, 1e-4);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // PART 2 & PART 3: 3D Front-Crossing Filament Stream + Sweeping Nested Hairpin Vortex Plume
+    // -------------------------------------------------------------------------
+    float plumeDens = 0.0;
+    float plumeTemp = 0.0;
+
+    // Junction point at ~7:15 o'clock where the steep front-crossing stream meets the lower-left rim
+    vec2 pJ = vec2(-0.54, -0.84) * rH;
+    // Steep graceful axis matching target_ref.jpg so the tapered plume stays cleanly framed inside 9:20 portrait!
+    vec2 axisDown  = vec2(-0.245, -0.9695);
+    vec2 axisRight = vec2( 0.9695, -0.245);
+
+    vec2 rel = P.xy - pJ;
+    float s = dot(rel, axisDown);
+    float n = dot(rel, axisRight);
+
+    float sMax = 2.75 * dScale;
+    float sMin = -2.35 * rH - 0.55 * dScale;
+
+    if (s > sMin && s < sMax && n > -1.05 * dScale && n < 1.55 * dScale) {
+        // Gentle graceful S-curve spine:
+        // - Above junction (s < 0): rises smoothly across front-left of black sphere with a clean dark crescent gap
+        // - Below junction (s > 0): bends subtly down-left, dissolving organically inside the left half of 9:20
+        float sPos = max(s, 0.0);
+        float sNeg = max(-s, 0.0);
+        float nCurve = -0.022 * (sPos * sPos) / max(dScale, 0.5)
+                     + 0.036 * (sNeg * sNeg) / max(rH, 0.45);
+        float nRel = n - nCurve;
+
+        // 3D depth curve of the front-crossing stream & vortex plume (strictly in front of black sphere)
+        float zFrontArch = rH * (0.74 + 0.38 * exp(-pow((s + 0.82 * rH) / max(0.95 * rH, 0.35), 2.0)));
+        float zPlumeSweep = zFrontArch + 0.24 * dScale * smoothstep(0.0, 2.2 * dScale, sPos)
+                          - 0.11 * abs(nRel);
+        float dzP = P.z - zPlumeSweep;
+
+        // ---- 2A. Steep Upper-Left Front-Crossing Stream (s <= 0.42 * dScale) ----
+        float crossDens = 0.0;
+        float crossTemp = 0.0;
+        float crossSpan = (1.0 - smoothstep(0.04 * dScale, 0.48 * dScale, s))
+                        * smoothstep(sMin, sMin + 0.45 * rH, s);
+        if (crossSpan > 0.002) {
+            // Sleek asymmetric cross-section matching target_ref.jpg:
+            // Razor-crisp bright cyan-white spine on the right, fine parallel blue & royal-violet strands trailing left
+            float cShift = 0.048 * dScale;
+            float uR = (nRel - cShift) / max(0.088 * dScale, 0.04);
+            float uL = (nRel + 0.055 * dScale) / max(0.22 * dScale, 0.075);
+
+            float cNoise = silkFbm3(vec3(nRel * 5.0, s * 0.95 - flowPlume * 1.15, dzP * 2.0));
+            float cw1 = 0.5 + 0.5 * sin((nRel / max(dScale, 0.4)) * 58.0 + cNoise * 4.5);
+            float cw2 = 0.5 + 0.5 * sin((nRel / max(dScale, 0.4)) * 116.0 - cNoise * 3.8);
+            float cSilk = mix(0.14, 1.0, pow(cw1, 2.1) * 0.64 + pow(cw2, 2.5) * 0.36)
+                        * (0.62 + 0.38 * cNoise);
+
+            float invZC  = 1.0 / max(0.085 * dScale, 0.04);
+            float invZCW = 1.0 / max(0.175 * dScale, 0.07);
+            float zC  = exp(-0.5 * dzP * dzP * invZC * invZC);
+            float zCW = exp(-0.5 * dzP * dzP * invZCW * invZCW);
+
+            float rightClip = 1.0 - smoothstep(0.03 * dScale, 0.13 * dScale, nRel - cShift);
+            float hotRib = zC * exp(-uR * uR * 2.2) * rightClip * mix(0.55, 1.0, cw1);
+            float midRib = zC * exp(-pow((nRel + 0.015 * dScale) / max(0.115 * dScale, 0.05), 2.0)) * rightClip * cSilk;
+            float outerViolet = zCW * exp(-uL * uL * 1.35) * smoothstep(0.09 * dScale, -0.05 * dScale, nRel) * cSilk;
+
+            float jBoost = 0.86 + 0.32 * exp(-pow(s / max(0.60 * rH, 0.28), 2.0));
+            float dcHot = hotRib * crossSpan * jBoost * 1.32;
+            float dcMid = midRib * crossSpan * jBoost * 1.24;
+            float dcOut = outerViolet * crossSpan * jBoost * 1.22;
+
+            crossDens = dcHot + dcMid + dcOut;
+            if (crossDens > 1e-4) {
+                crossTemp = (dcHot * 0.94 + dcMid * 0.58 + dcOut * 0.16) / max(crossDens, 1e-4);
+            }
+        }
+
+        // ---- 2B. Sweeping Down-Left Nested Hairpin Vortex Plume + Right Spillway Fillet ----
+        float vortDens = 0.0;
+        float vortTemp = 0.0;
+        float plumeSpan = smoothstep(-0.34 * dScale, 0.12 * dScale, s)
+                        * (1.0 - smoothstep(sMax * 0.70, sMax, s));
+        if (plumeSpan > 0.002) {
+            float sNorm = clamp(sPos / max(sMax, 1e-4), 0.0, 1.0);
+
+            // Concave spillway funnel on the right side near the junction (merges lower wrapping arc into plume!)
+            float rightMask = smoothstep(-0.08 * dScale, 0.32 * dScale, nRel);
+            float spillwayFlare = 0.62 * dScale * exp(-pow((s - 0.06 * dScale) / max(0.38 * dScale, 0.16), 2.0)) * rightMask;
+            float halfW = mix(0.38, 0.10, smoothstep(0.0, 0.96, sNorm)) * dScale + spillwayFlare;
+            float uN = nRel / max(halfW, 1e-4);
+
+            // Nested parabolic hairpin loop coordinate: level sets trace crisp concentric U/V vortex loops!
+            float hairpinBase = uN * uN * 0.78 + sNorm * 0.96;
+
+            float pNoise1 = silkFbm3(vec3(uN * 1.45, s * 0.92 - flowPlume, dzP * 1.8));
+            float pNoise2 = silkFbm3(vec3(uN * 2.7 + 5.2, s * 1.65 - flowPlume * 1.35, dzP * 2.6));
+            float hairpinW = hairpinBase + (pNoise1 - 0.5) * 0.14;
+
+            // High-contrast silky nested hairpin ribbons (distinct glowing U-loops separated by deep violet troughs)
+            float hw1 = 0.5 + 0.5 * sin(hairpinW * 34.0 + pNoise1 * 4.2);
+            float hw2 = 0.5 + 0.5 * sin(hairpinW * 70.0 - pNoise2 * 3.6);
+            float hDetail = pow(hw1, 2.25) * 0.64 + pow(hw2, 2.6) * 0.36;
+            if (uQuality >= 2) {
+                float hw3 = 0.5 + 0.5 * sin(hairpinW * 112.0 + pNoise2 * 3.4);
+                hDetail = hDetail * 0.78 + pow(hw3, 2.6) * 0.22;
+            }
+            float hSilk = mix(0.10, 1.0, hDetail) * (0.56 + 0.44 * pNoise2);
+
+            // 3D multi-shell depth thickness across the vortex plume
+            float invZPIn  = 1.0 / max(0.088 * dScale, 0.045);
+            float invZPMid = 1.0 / max(0.165 * dScale, 0.075);
+            float invZPOut = 1.0 / max(0.265 * dScale, 0.105);
+            float zPIn  = exp(-0.5 * dzP * dzP * invZPIn * invZPIn);
+            float zPMid = exp(-0.5 * dzP * dzP * invZPMid * invZPMid);
+            float zPOut = exp(-0.5 * dzP * dzP * invZPOut * invZPOut);
+
+            // Crisp bright nested white-cyan inner hairpin loops (never bloated into a solid white blob)
+            float loopInner = zPIn  * exp(-pow(max(hairpinW - 0.08, 0.0) / 0.32, 2.0)) * mix(0.24, 1.0, pow(hw1, 1.7));
+            // Saturated electric-blue middle nested hairpin loops
+            float loopMid   = zPMid * exp(-pow((hairpinW - 0.38) / 0.30, 2.0)) * hSilk;
+            // Deep royal-violet outer nested loops + ethereal dissolving tail wisps
+            float loopOuter = zPOut * exp(-pow((hairpinW - 0.72) / 0.36, 2.0)) * hSilk;
+            float tailWisp  = zPOut * smoothstep(0.48, 0.90, sNorm) * exp(-uN * uN * 1.45)
+                            * smoothstep(0.32, 0.80, pNoise1 * 0.55 + pNoise2 * 0.45) * 0.76;
+
+            float dvIn  = loopInner * plumeSpan * 1.38;
+            float dvMid = loopMid   * plumeSpan * 1.42;
+            float dvOut = (loopOuter + tailWisp) * plumeSpan * 1.36;
+
+            vortDens = dvIn + dvMid + dvOut;
+            if (vortDens > 1e-4) {
+                vortTemp = (dvIn * 0.91 + dvMid * (0.48 + 0.26 * hw1) + dvOut * (0.14 + 0.16 * hDetail))
+                         / max(vortDens, 1e-4);
+            }
+        }
+
+        // Energy-conserving silky union of crossing stream & hairpin plume (zero whiteout bloating)
+        plumeDens = max(crossDens, vortDens) + 0.36 * min(crossDens, vortDens);
+        if (plumeDens > 1e-4) {
+            plumeTemp = (crossDens * crossTemp + vortDens * vortTemp) / max(crossDens + vortDens, 1e-4);
+        }
+    }
+
+    // Energy-conserving union of wrapping accretion arc + crossing stream / vortex plume
+    float totalDens = max(ringDens, plumeDens) + 0.30 * min(ringDens, plumeDens);
+    if (totalDens <= 1e-4) {
+        return vec3(0.0);
+    }
+    float totalTemp = (ringDens * ringTemp + plumeDens * plumeTemp) / max(ringDens + plumeDens, 1e-4);
+    // Subtle luminous warmth strictly at the tight inner lower-left confluence rim
+    float junctionBoost = exp(-dot(P.xy - vec2(-0.50, -0.88) * rH, P.xy - vec2(-0.50, -0.88) * rH) / max(0.20 * rH * rH, 0.08));
+    totalTemp = clamp(totalTemp + junctionBoost * 0.10, 0.0, 1.0);
+    float opacity = clamp(totalDens * 0.82, 0.0, 1.0);
+    return vec3(totalDens, totalTemp, opacity);
+}
+
 void main() {
     vec2 res = max(uResolution, vec2(1.0));
     float aspect = res.x / res.y;
@@ -215,7 +518,7 @@ void main() {
 
         float physAmt = clamp(pPhysicsStrength, 0.0, 2.0);
 
-        // FIX 1: Root-pivoted rigid-pendulum hair sway anchored at the crown.
+        // Root-pivoted rigid-pendulum hair sway anchored at the crown.
         // Ultra-smooth C^2 hairW (0.0 on face, glasses, collar, shoulders) + bounded rotation
         // guarantees silky weighted outer-lock motion with ZERO rear-hair rippling or tearing.
         vec2 sampleUv = charUv;
@@ -301,193 +604,159 @@ void main() {
     }
 
     // =========================================================================
-    // STAGE 2: COHESIVE 3D STARFIELD & GRACEFUL WRAPPING SUMI-E BLACK HOLE
+    // STAGE 2: TRUE 3D ORBITAL CAMERA, 3D STARFIELD & VOLUMETRIC PLASMA BLACK HOLE
     // =========================================================================
+    vec2 halfExt = 0.5 * (res / minDim);
     vec2 pScreen = (vUv - 0.5) * (res / minDim);
     float lockedCalm = 1.0 - 0.14 * lockedAmt;
-    float zoom = clamp(9.2 / max(pCameraDistance, 4.0), 0.68, 1.38)
-               * (1.0 + 0.05 * lockedAmt - 0.025 * pulseAmt);
 
-    // Smooth aspect-aware anchor for giant top-cropped black hole (clear of girl in bottom-right)
-    vec2 bhAnchor = mix(vec2(0.16, 1.02), vec2(-0.14, 0.61), landMix);
-    float rCore = mix(0.445, 0.405, landMix) * zoom;
+    // Independent user controls: black sphere radius & plasma/plume spread
+    float rH = clamp(pCoreSize, 0.60, 1.45);
+    float dScale = clamp(pDiskScale, 0.70, 1.55);
 
-    // Coherent mid-depth 3D parallax (same sign as 3D starfield camera, 0.48x depth ratio)
-    vec2 bhCenter = bhAnchor - camPan * 0.48;
+    // Off-axis 3D orbital camera anchored cleanly in upper-right (portrait) / upper-center-left (landscape)
+    // Target black sphere ~17.5% smaller than target_ref.jpg (rScreen ~= 0.348 portrait, 0.306 landscape at default 1.0)
+    vec2 portraitAnchor = vec2(0.225, halfExt.y - 0.135);
+    vec2 landscapeAnchor = vec2(-0.10, 0.45);
+    vec2 bhAnchor = mix(portraitAnchor, landscapeAnchor, landMix);
+    vec2 sensorAnchor = bhAnchor - camPan * 0.30;
 
-    // True circular relativistic event horizon shadow
-    vec2 dRaw = pScreen - bhCenter;
-    float rSphere = length(dRaw);
+    float camDist = clamp(pCameraDistance, 6.5, 14.0) * (1.0 - 0.045 * lockedAmt + 0.022 * pulseAmt);
+    float D = camDist * 0.72;
+    float focalLen = mix(2.279, 2.004, landMix);
 
-    // Subtle 3D perspective foreshortening of the accretion sheet around the spherical shadow
-    vec2 tiltVec = camPan * 0.24;
-    float perspDenom = max(1.0 + dot(dRaw, tiltVec) * 0.55, 0.72);
-    vec2 dDisk = (dRaw + tiltVec * dot(dRaw, tiltVec) * 0.18) / perspDenom;
-    float r = length(dDisk);
-    vec2 dir2 = dDisk / max(r, 1e-4);
-    float cosA = dir2.x;
-    float sinA = dir2.y;
+    // Real 3D orbital gyroscope rotation around stationary 3D black hole at (0, 0, 0)
+    float orbitYaw = uGyro.x * 0.42 + scrollOff * 0.18 - 0.12 * lockedAmt;
+    float orbitPitch = clamp(uGyro.y * 0.34 - 0.08 * lockedAmt, -0.46, 0.46);
+    float cy = cos(orbitYaw);
+    float sy = sin(orbitYaw);
+    float cp = cos(orbitPitch);
+    float sp = sin(orbitPitch);
 
-    // ---- 2A. Deep 360-Degree Sub-Pixel Anti-Aliased 3D Starfield ----
-    float starYaw = camPan.x - 0.20 * lockedAmt;
-    float starPitch = clamp(-camPan.y + 0.10 * lockedAmt, -0.85, 0.85);
-    float cy = cos(starYaw), sy = sin(starYaw);
-    float cp = cos(starPitch), sp = sin(starPitch);
-    vec3 rayLocal = safeNorm(vec3(pScreen.x, pScreen.y, 1.05));
-    vec3 rayP = vec3(rayLocal.x, rayLocal.y * cp - rayLocal.z * sp, rayLocal.y * sp + rayLocal.z * cp);
-    vec3 starDir = safeNorm(vec3(rayP.x * cy + rayP.z * sy, rayP.y, -rayP.x * sy + rayP.z * cy));
+    // Camera position orbiting sphere of radius D (Z+ toward viewer, X+ right, Y+ up)
+    vec3 ro = D * vec3(-sy * cp, -sp, cy * cp);
+    vec3 camFwd = safeNorm(-ro);
+    vec3 camRight = safeNorm(cross(camFwd, vec3(0.0, 1.0, 0.0)));
+    vec3 camUp = cross(camRight, camFwd);
 
-    float starOcc = smoothstep(rCore * 0.99, rCore * 1.18, rSphere);
-    vec3 spaceCol = vec3(0.0004, 0.0005, 0.0008) * pBrightness
+    vec2 qCam = pScreen - sensorAnchor;
+    vec3 rd = safeNorm(camRight * qCam.x + camUp * qCam.y + camFwd * focalLen);
+
+    // Exact 3D ray intersection with pitch-black spherical Event Horizon |P| = rH
+    float bSph = dot(ro, rd);
+    float cSph = dot(ro, ro) - rH * rH;
+    float discSph = bSph * bSph - cSph;
+    float tClosest = max(-bSph, 0.0);
+    vec3 pClosest = ro + rd * tClosest;
+    float rMin3D = length(pClosest);
+
+    // Anti-aliased ~1.5px 3D horizon silhouette mask
+    float pxWorld = D / max(focalLen * minDim, 1.0);
+    float hitHorizon = 1.0 - smoothstep(rH - 1.4 * pxWorld, rH + 1.4 * pxWorld, rMin3D);
+    float tHorizon = (discSph > 0.0) ? max(-bSph - sqrt(discSph), 0.0) : 1e6;
+
+    // ---- 2A. Deep 360-Degree Sub-Pixel Anti-Aliased 3D Starfield with Gravitational Deflection ----
+    float lensDeflect = 0.085 * rH * rH / max(rMin3D * rMin3D, rH * rH * 0.95);
+    vec3 starDir = safeNorm(rd - safeNorm(pClosest + vec3(1e-5)) * lensDeflect);
+    float starOcc = 1.0 - hitHorizon;
+    vec3 spaceCol = vec3(0.0004, 0.0005, 0.0009) * pBrightness
                   + sampleRichStars(starDir, starOcc, motionRate, minDim);
 
-    // ---- 2B. Seam-Free 360-Degree Wrapping Sumi-e Accretion Ring (FIX 2 & FIX 3) ----
-    // Exact integer angular winding (2.0, 4.0, 7.0) on wrap:repeat uTex3 -> 0.0000 seam at 10 o'clock!
-    float uTurn = atan(dir2.y, dir2.x) * INV_TAU + 0.5;
-    float spiral = log(max(r / max(rCore, 1e-4), 1.0)) * 0.36;
-    float flow = mod(uTime * 0.026 * motionRate, 1.0);
+    // ---- 2B. Conservative 3D Bounding-Volume Early-Out + Tight Z-Slab Clipping ----
+    vec2 hitA = intersectSphere(ro, rd, vec3(0.0), rH + 1.15 * dScale);
+    vec2 hitB = intersectSphere(ro, rd, vec3(-0.74 * dScale - 0.42 * rH, -1.78 * dScale - 0.55 * rH, 0.72 * rH + 0.14 * dScale), 2.25 * dScale + 0.45 * rH);
 
-    // Asymmetric Doppler-beamed thickness: crisp calligraphic bands upper-left,
-    // sweeping luminous crest along lower-right into sculpted lower-left crescent (~7 o'clock)
-    float lowerArc = smoothstep(0.28, -0.58, sinA);
-    float rightSweep = smoothstep(-0.55, 0.45, cosA) * lowerArc;
-    float crescentFocus = exp(-pow(dot(dir2, normalize(vec2(-0.58, -0.81))) - 1.0, 2.0) * 5.2);
-    float ringWidth = rCore * (0.34 + 0.22 * rightSweep + 0.16 * crescentFocus);
-    float uRad = (r - rCore) / max(ringWidth, 1e-4);
+    float tNear = min(hitA.x, hitB.x);
+    float tFar = max(hitA.y, hitB.y);
 
-    float ringIntensity = 0.0;
-    float ringTemp = 0.0;
-    float ringAlpha = 0.0;
+    // Intersect with the tight 3D z-slab enclosing all plasma shells so every raymarch step lands inside plasma!
+    float zSlabMin = -0.68 * rH - 0.48 * dScale;
+    float zSlabMax =  1.28 * rH + 0.55 * dScale;
+    if (abs(rd.z) > 1e-4) {
+        float tz0 = (zSlabMin - ro.z) / rd.z;
+        float tz1 = (zSlabMax - ro.z) / rd.z;
+        tNear = max(tNear, min(tz0, tz1));
+        tFar = min(tFar, max(tz0, tz1));
+    }
+    bool hasBound = (tNear < tFar) && (tFar > 0.0);
 
-    if (uRad > -0.02 && uRad < 1.38) {
-        float uNorm = clamp(uRad, 0.0, 1.0);
+    // Protected bottom-right sanctuary mask around the girl (zero plasma behind her head across all aspects/sliders)
+    vec2 girlHeadUv = charOrigin + vec2(0.50 * charW, 0.62 * charH);
+    vec2 girlRel = (vUv - girlHeadUv) / max(vec2(charW * 0.56, charH * 0.60), vec2(0.05));
+    float sanctuaryMask = smoothstep(0.95, 1.45, length(max(abs(girlRel) - vec2(0.15, 0.10), vec2(0.0))));
+    float brCorner = smoothstep(-0.08, 0.24, (girlHeadUv.x - vUv.x) / max(charW, 0.1) + (vUv.y - (charOrigin.y + charH * 1.02)) / max(charH, 0.1));
+    sanctuaryMask = min(sanctuaryMask, clamp(brCorner + 0.15, 0.0, 1.0));
 
-        // Exact integer winding multipliers on uTurn eliminate polar seam completely
-        vec2 uv1 = vec2(uTurn * 2.0 - spiral * 0.70 - flow,        uNorm * 0.38 + 0.07);
-        vec2 uv2 = vec2(uTurn * 4.0 - spiral * 1.25 - flow * 1.60, uNorm * 0.68 + 0.43);
-        float b1 = texture(uTex3, uv1).r;
-        float b2 = texture(uTex3, uv2).r;
-        float grain = texture(uTex3, vec2(uTurn * 4.0 - flow * 0.70, uNorm * 1.15 + 0.21)).b;
+    vec3 plasmaAccum = vec3(0.0);
+    float plasmaTrans = 1.0;
 
-        float strokes = b1 * 0.62 + b2 * 0.38;
+    if (hasBound && sanctuaryMask > 0.004) {
+        // Clip volumetric ray interval to front of 3D event horizon sphere when ray hits the black core!
+        float tStart = max(tNear, 0.05);
+        float tEnd = (discSph > 0.0) ? min(tFar, tHorizon) : tFar;
+
+        // Quality-scaled volumetric step count (tight z-slab gives ~3x denser slicing & zero dither grain!)
+        int stepCount = (uQuality == 0) ? 14 : ((uQuality == 1) ? 20 : 28);
+        float invSteps = 1.0 / float(stepCount);
+
+        float flowRing = mod(uTime * 0.24 * motionRate, TAU);
+        float flowPlume = mod(uTime * 0.58 * motionRate, 100.0);
+
+        // Interleaved gradient noise per-pixel ray jitter eliminates volumetric slicing bands
+        float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+
+        if (tEnd > tStart + 1e-4) {
+            float dt = (tEnd - tStart) * invSteps;
+            float t = tStart + jitter * dt;
+
+            for (int i = 0; i < 28; i++) {
+                if (i >= stepCount || plasmaTrans < 0.04) {
+                    break;
+                }
+                vec3 P = ro + rd * t;
+                vec3 sampleVol = evaluatePlasma3D(P, rH, dScale, flowRing, flowPlume);
+                float dens = sampleVol.x * sanctuaryMask;
+                if (dens > 0.002) {
+                    vec3 emitCol = plasmaPalette(sampleVol.y);
+                    // Calibrated chroma-preserving HDR radiance (rich violet/blue fibers, crisp white-cyan bloom on spines)
+                    float stepAlpha = 1.0 - exp(-dens * dt * 1.55);
+                    float tempBoost = mix(0.76, 1.62, pow(sampleVol.y, 1.65));
+                    plasmaAccum += plasmaTrans * emitCol * dens * dt * tempBoost * 1.38;
+                    plasmaTrans *= (1.0 - stepAlpha * sampleVol.z * 0.65);
+                }
+                t += dt;
+            }
+        }
+
+        // ---- 2C. Razor-Crisp 3D Spherical Grazing Photon-Ring Rim (Strictly Outside Event Horizon) ----
+        float rimDist = max(rMin3D - rH, 0.0);
+        vec2 closestDir = pClosest.xy / max(length(pClosest.xy), 1e-4);
+        float rimArcWeight = smoothstep(0.45, -0.50, closestDir.y) * 0.72
+                           + smoothstep(0.40, -0.65, closestDir.x) * 0.52;
+        float rimUrCut = 1.0 - smoothstep(0.35, 0.85, dot(closestDir, normalize(vec2(0.55, 0.84))));
+        float rimCore = exp(-rimDist / max(0.015 * rH, 0.007)) * (1.0 - hitHorizon) * rimArcWeight * rimUrCut;
+        float rimGlow = exp(-rimDist / max(0.055 * rH, 0.022)) * (1.0 - hitHorizon) * rimArcWeight * rimUrCut * 0.30;
+
+        // Subtle animated photon-ring shimmer on Ultra tier (uQuality == 2)
+        float ultraShimmer = 1.0;
         if (uQuality >= 2) {
-            float b3 = texture(uTex3, vec2(uTurn * 7.0 - spiral * 1.85 - flow * 2.15, uNorm * 0.92 + 0.73)).r;
-            strokes = strokes * 0.78 + b3 * 0.22;
+            float shimAngle = flowRing * 1.5;
+            vec2 sRot = vec2(closestDir.x * cos(shimAngle) - closestDir.y * sin(shimAngle),
+                             closestDir.x * sin(shimAngle) + closestDir.y * cos(shimAngle));
+            ultraShimmer = 0.88 + 0.24 * noise3(vec3(sRot * 3.6, uTime * 0.35 * motionRate));
         }
 
-        float innerEdge = smoothstep(-0.012, 0.032, uRad);
-        float outerFade = pow(max(1.0 - smoothstep(0.16, 1.02, uRad), 0.0), 1.30);
-        float dryBrush = smoothstep(0.16, 0.76, strokes + (1.0 - uNorm) * 0.26 * (0.5 + 0.5 * lowerArc));
-        float outerRag = smoothstep(0.18, 0.70, strokes + (1.0 - uNorm) * 0.38);
-        float env = innerEdge * outerFade * outerRag;
-
-        // Crisp inner gravitational lensing lip hugging the event horizon
-        float lipCore = exp(-max(uRad, 0.0) * 5.8) * (0.38 + 0.72 * lowerArc + 0.55 * crescentFocus);
-        float sweepGain = 0.78 + 0.58 * rightSweep + 0.62 * crescentFocus;
-
-        ringIntensity = (env * dryBrush * (0.76 + 0.24 * grain) + innerEdge * lipCore * (0.68 + 0.32 * b1))
-                      * sweepGain;
-        ringTemp = clamp(
-            0.22 + 0.42 * dryBrush * lowerArc + 0.36 * lipCore + 0.28 * crescentFocus * (1.0 - uNorm),
-            0.0,
-            1.0
-        );
-        ringAlpha = clamp(env * 0.92 + innerEdge * lipCore * 0.65, 0.0, 1.0);
-
-        // Soft feathered ink-mist wisps streaming off outer underside of the ring
-        if (uRad > 0.56 && uRad < 1.38) {
-            float wispEnv = smoothstep(0.56, 0.84, uRad) * (1.0 - smoothstep(0.92, 1.38, uRad))
-                          * (0.35 + 0.65 * lowerArc);
-            float wispTex = texture(uTex3, vec2(uTurn * 3.0 - spiral * 0.80 - flow * 1.20, uRad * 0.95)).a;
-            float wispVal = smoothstep(0.28, 0.82, wispTex) * wispEnv * 0.42;
-            ringIntensity += wispVal;
-            ringAlpha = max(ringAlpha, wispVal * 0.65);
-        }
+        vec3 photonCol = plasmaPalette(0.96) * (rimCore * 2.15 * ultraShimmer)
+                       + plasmaPalette(0.66) * (rimGlow * 1.05);
+        plasmaAccum += photonCol * sanctuaryMask;
     }
 
-    // ---- 2C. Graceful Tangential Sumi-e Ink-Wash Tail (FIX 3: Wraps & Peels, NEVER Bisects Core!) ----
-    // Originates tangentially along the outer left accretion limb (~8:30-9:00 o'clock),
-    // peeling seamlessly off the circular dry-brush flow and curving gently down-left into fine mist.
-    vec2 pStart = vec2(-1.06, -0.24) * rCore;
-    vec2 tDir = normalize(vec2(-0.36, -0.933));
-    vec2 nDir = vec2(-tDir.y, tDir.x);
-    vec2 relTail = dDisk - pStart;
-    float sTail = dot(relTail, tDir) / max(rCore, 1e-4);
-    float nTail = dot(relTail, nDir) / max(rCore, 1e-4);
-
-    // Smooth outward gravitational curve: hugs ring tangent at sTail <= 0, sweeps gently left & down
-    float curveY = -0.15 * max(sTail + 0.25, 0.0) * max(sTail + 0.25, 0.0);
-    float dAcross = nTail - curveY;
-
-    float outsideCore = smoothstep(rCore * 0.992, rCore * 1.055, rSphere);
-    float tailStart = smoothstep(-0.42, 0.12, sTail);
-    float tailEnd = 1.0 - smoothstep(0.72, 1.38, sTail);
-    float tailLenMask = tailStart * tailEnd * outsideCore;
-    float tailHalfW = mix(0.24, 0.048, smoothstep(-0.25, 1.30, sTail));
-
-    float tailIntensity = 0.0;
-    float tailTemp = 0.0;
-    float tailAlpha = 0.0;
-
-    if (tailLenMask > 0.004 && abs(dAcross) < tailHalfW * 2.5) {
-        float uAcross = dAcross / max(tailHalfW, 1e-4);
-        float absU = abs(uAcross);
-        float flowTail = mod(uTime * 0.088 * motionRate, 1.0);
-
-        // Long silky calligraphic brush filaments + soft ink mist + sparse deliberate droplets
-        vec2 tUv1 = vec2(sTail * 0.42 - flowTail,        dAcross * 1.65 + 0.14);
-        vec2 tUv2 = vec2(sTail * 0.78 - flowTail * 1.40, dAcross * 2.70 + 0.57);
-        float tBristle = texture(uTex3, tUv1).r;
-        float tMist    = texture(uTex3, tUv2).a;
-        float tGrain   = texture(uTex3, vec2(sTail * 1.05 - flowTail * 0.75, dAcross * 2.1)).b;
-        float tDrop    = texture(uTex3, vec2(sTail * 0.68 - flowTail * 1.15, dAcross * 2.1 + 0.31)).g;
-
-        float spine = exp(-absU * absU * 2.1) * exp(-max(sTail, 0.0) * 0.90);
-        float strokeField = tBristle * 0.56 + tMist * 0.36 + tGrain * 0.16;
-        float edgeThresh = mix(0.22, 0.88, smoothstep(0.08, 1.50, absU));
-        float body = smoothstep(edgeThresh, edgeThresh + 0.24, strokeField + spine * 0.48) * tailLenMask;
-
-        // Refined, sparse micro-droplets along outer stream edge (NOT dense TV static)
-        float dropBand = smoothstep(0.50, 1.08, absU) * (1.0 - smoothstep(1.28, 2.25, absU));
-        float flecks = smoothstep(0.76, 0.93, tDrop) * dropBand * tailLenMask * 0.34;
-
-        tailIntensity = body * (0.44 + 0.74 * tBristle) + spine * body * 0.72 + flecks;
-        tailTemp = clamp(0.16 + 0.50 * spine + 0.22 * tBristle * (1.0 - smoothstep(0.0, 1.05, sTail)), 0.0, 0.92);
-        tailAlpha = clamp(body * 0.85 + flecks * 0.65, 0.0, 1.0);
-    }
-
-    // ---- 2D. Sculpted Lower-Left Periastron Crescent Highlight (Strictly Outside Black Core) ----
-    vec2 crescentPos = vec2(-0.62, -0.84) * rCore;
-    vec2 cOff = (dDisk - crescentPos) / max(rCore, 1e-4);
-    vec2 cWarp = vec2(cOff.x * 0.95 + cOff.y * 0.45, cOff.y * 1.55 - cOff.x * 0.45);
-    float cDist2 = dot(cWarp, cWarp);
-    float cTex = texture(uTex3, vec2(uTurn * 2.0 - flow, clamp(uRad, 0.0, 1.0) * 0.5)).r;
-    float crescentGlow = exp(-cDist2 * 10.5) * outsideCore * (0.72 + 0.28 * cTex) * (1.0 + 0.28 * pulseAmt);
-
-    // ---- 2E. Pure-Black Event Horizon Core + Razor Inner Rim + Ultra Photon Halo ----
-    float insideCore = 1.0 - smoothstep(rCore * 0.988, rCore * 1.010, rSphere);
-    float horizonRim = exp(-abs(rSphere - rCore) / max(rCore * 0.018, 1e-4))
-                     * smoothstep(0.42, -0.45, sinA) * 0.92;
-    float photonHalo = 0.0;
-    if (uQuality >= 2) {
-        photonHalo = exp(-pow((rSphere - rCore * 1.018) / max(rCore * 0.010, 1e-4), 2.0))
-                   * (0.28 + 0.42 * lowerArc);
-    }
-
-    // ---- 2F. Calibrated Chroma-Preserving HDR Composite ----
+    // ---- 2D. Calibrated HDR Composite (Pitch-Black Sphere Occlusion + Volumetric Plasma + 3D Stars) ----
     float brightGain = pBrightness * lockedCalm * (1.0 + 0.20 * pulseAmt);
-    vec3 ringCol = plasmaPalette(ringTemp) * (ringIntensity * 1.08 + horizonRim * 0.95 + photonHalo * 0.65) * brightGain;
-    vec3 tailCol = plasmaPalette(tailTemp) * (tailIntensity * 1.05) * brightGain;
-    vec3 cresCol = plasmaPalette(clamp(0.76 + 0.24 * crescentGlow, 0.0, 1.0)) * (crescentGlow * 1.65) * brightGain;
-
-    float totalOcc = clamp(max(ringAlpha, tailAlpha) * 0.90, 0.0, 0.92);
-    spaceCol = spaceCol * (1.0 - totalOcc) + ringCol + tailCol + cresCol;
-
-    // Enforce absolute deep obsidian pitch-black (#000000) inside the spherical event horizon
-    spaceCol *= (1.0 - insideCore);
+    vec3 finalSpace = spaceCol * mix(1.0, plasmaTrans, 0.88) + plasmaAccum * brightGain;
 
     // Soft anti-aliased composite on character silhouette fringe
-    vec3 color = mix(spaceCol, charFinal, charAlpha);
+    vec3 color = mix(finalSpace, charFinal, charAlpha);
     color = clamp(max(color, vec3(0.0)), vec3(0.0), vec3(24.0));
     fragColor = vec4(color, 1.0);
 }
