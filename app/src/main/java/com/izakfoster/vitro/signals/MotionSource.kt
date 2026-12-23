@@ -22,6 +22,7 @@ class MotionSource(
     private val appContext: Context = context.applicationContext ?: context
     private val sensorManager: SensorManager? = appContext.getSystemService(SensorManager::class.java)
     private val sensor: Sensor? = selectSensor(sensorManager)
+    private val linearAccelSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
     private val lock = Any()
     private val quatBuf = FloatArray(4)
 
@@ -56,6 +57,10 @@ class MotionSource(
                         filter.onSensorQuaternion(1f + uz, uy, -ux, 0f)
                     }
                 }
+                Sensor.TYPE_LINEAR_ACCELERATION -> {
+                    if (event.values.size < 2) return
+                    filter.onLinearAcceleration(event.values[0], event.values[1])
+                }
             }
         }
 
@@ -68,11 +73,17 @@ class MotionSource(
 
         if (active) {
             filter.resetReference()
-            val targetSensor = sensor ?: return@synchronized
-            val ok = runCatching {
-                sensorManager?.registerListener(listener, targetSensor, SensorManager.SENSOR_DELAY_GAME) == true
-            }.getOrDefault(false)
-            registered = ok
+            val rotationOk = sensor?.let { targetSensor ->
+                runCatching {
+                    sensorManager?.registerListener(listener, targetSensor, SensorManager.SENSOR_DELAY_GAME) == true
+                }.getOrDefault(false)
+            } ?: false
+            val accelOk = linearAccelSensor?.let { accelSensor ->
+                runCatching {
+                    sensorManager?.registerListener(listener, accelSensor, SensorManager.SENSOR_DELAY_GAME) == true
+                }.getOrDefault(false)
+            } ?: false
+            registered = rotationOk || accelOk
         } else {
             if (registered) {
                 try {

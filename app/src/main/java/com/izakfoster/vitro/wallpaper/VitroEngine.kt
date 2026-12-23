@@ -59,6 +59,7 @@ class VitroEngine(
     // Render-thread-only scratch buffers and snapshot cache for zero steady-state allocations.
     private val lockScratch = FloatArray(3)
     private val motionScratch = FloatArray(2)
+    private val physicsDriveScratch = FloatArray(2)
     private val physicsScratch = FloatArray(2)
     private var lastSampledInputs: UniformInputs = UniformInputs.Neutral
     private var lastKeyguardPollNanos: Long = Long.MIN_VALUE
@@ -367,7 +368,13 @@ class VitroEngine(
             lockScratch[1] = 0f
             lockScratch[2] = 0f
         }
-        motionFilter.sampleAt(frameTimeNanos, gyroSensitivity, displayRotation, motionScratch)
+        motionFilter.sampleAt(
+            nowNanos = frameTimeNanos,
+            sensitivity = gyroSensitivity,
+            rotation = displayRotation,
+            gyroOut = motionScratch,
+            physicsDriveOut = physicsDriveScratch,
+        )
         val scroll = scrollSmoother.sampleAt(
             nowNanos = frameTimeNanos,
             enabled = !isPreviewCached && launcherScroll,
@@ -378,7 +385,12 @@ class VitroEngine(
         val gyroX = motionScratch[0]
         val gyroY = motionScratch[1]
         if (gyroSensitivity > 0f) {
-            springPhysics.sampleAt(frameTimeNanos, gyroX, gyroY, physicsScratch)
+            springPhysics.sampleDriveAt(
+                nowNanos = frameTimeNanos,
+                driveX = physicsDriveScratch[0],
+                driveY = physicsDriveScratch[1],
+                out = physicsScratch,
+            )
         } else {
             physicsScratch[0] = 0f
             physicsScratch[1] = 0f

@@ -129,4 +129,48 @@ class MotionFilterTest {
         assertEquals(0f, out[0], 0f)
         assertEquals(0f, out[1], 0f)
     }
+
+    @Test
+    fun linearAccelerationRemapsWithDisplayRotationAndUnfilteredAngularVelocityWorksPastClamp() {
+        fun sampleAccel(rotation: DisplayRotation): Pair<Float, Float> {
+            val f = MotionFilter()
+            val gyro = FloatArray(2)
+            val drive = FloatArray(2)
+            f.onLinearAcceleration(10.35f, 0f) // net +10 m/s^2 on device +X after 0.35 deadzone
+            f.sampleAt(1_000_000_000L, sensitivity = 1f, rotation = rotation, gyroOut = gyro, physicsDriveOut = drive)
+            return drive[0] to drive[1]
+        }
+
+        val expected = -10f * MotionFilter.LINEAR_ACCEL_DRIVE_SCALE
+        val r0 = sampleAccel(DisplayRotation.ROTATION_0)
+        assertEquals(expected, r0.first, 1e-3f)
+        assertEquals(0f, r0.second, 1e-3f)
+
+        val r90 = sampleAccel(DisplayRotation.ROTATION_90)
+        assertEquals(0f, r90.first, 1e-3f)
+        assertEquals(expected, r90.second, 1e-3f)
+
+        val r180 = sampleAccel(DisplayRotation.ROTATION_180)
+        assertEquals(-expected, r180.first, 1e-3f)
+        assertEquals(0f, r180.second, 1e-3f)
+
+        val r270 = sampleAccel(DisplayRotation.ROTATION_270)
+        assertEquals(0f, r270.first, 1e-3f)
+        assertEquals(-expected, r270.second, 1e-3f)
+
+        // Unfiltered angular velocity must remain responsive even past uGyro's 20-degree clamp.
+        val f = MotionFilter()
+        val gyro = FloatArray(2)
+        val drive = FloatArray(2)
+        val q25 = axisAngleQuat(0.0, 1.0, 0.0, 25.0)
+        val q35 = axisAngleQuat(0.0, 1.0, 0.0, 35.0)
+        f.onSensorQuaternion(1f, 0f, 0f, 0f)
+        f.sampleAt(1_000_000_000L, 1f, DisplayRotation.ROTATION_0, gyro, drive)
+        f.onSensorQuaternion(q25[0], q25[1], q25[2], q25[3])
+        f.sampleAt(1_100_000_000L, 1f, DisplayRotation.ROTATION_0, gyro, drive)
+        f.onSensorQuaternion(q35[0], q35[1], q35[2], q35[3])
+        f.sampleAt(1_200_000_000L, 1f, DisplayRotation.ROTATION_0, gyro, drive)
+        // +10 deg in 0.1s = 5.0 gyro-units/s (not clamped to 0 by the 20 deg targetX clamp)
+        assertTrue("Expected strong unfiltered angular drive past 20 deg clamp, got ${drive[0]}", drive[0] > 4.0f)
+    }
 }

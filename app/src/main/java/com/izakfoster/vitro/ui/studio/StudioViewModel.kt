@@ -250,6 +250,7 @@ class StudioViewModel(
     private val springPhysics = SpringPhysics()
     private val lockSampleBuf = FloatArray(3)
     private val gyroSampleBuf = FloatArray(2)
+    private val physicsDriveSampleBuf = FloatArray(2)
     private val physicsSampleBuf = FloatArray(2)
 
     private val _uiState = MutableStateFlow(StudioState(packageId = packageId))
@@ -287,10 +288,16 @@ class StudioViewModel(
             nowNanos = nowNanos,
             sensitivity = currentGyroSensitivity,
             rotation = displayRotationProvider(),
-            out = gyroSampleBuf,
+            gyroOut = gyroSampleBuf,
+            physicsDriveOut = physicsDriveSampleBuf,
         )
         if (currentGyroSensitivity > 0f) {
-            springPhysics.sampleAt(nowNanos, gyroSampleBuf[0], gyroSampleBuf[1], physicsSampleBuf)
+            springPhysics.sampleDriveAt(
+                nowNanos = nowNanos,
+                driveX = physicsDriveSampleBuf[0],
+                driveY = physicsDriveSampleBuf[1],
+                out = physicsSampleBuf,
+            )
         } else {
             physicsSampleBuf[0] = 0f
             physicsSampleBuf[1] = 0f

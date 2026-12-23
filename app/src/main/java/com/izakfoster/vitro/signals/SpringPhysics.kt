@@ -5,8 +5,10 @@ import kotlin.math.abs
 /**
  * Zero-allocation CPU-side 2D spring-damper simulation driving `uniform vec2 uPhysics`.
  *
- * Driven by gyroscope velocity (`deltaGyro / dt`), tuned slightly overdamped (`zeta = 1.10`)
- * for natural settling without rubbery bounce, and clamped strictly to `[-1.0, 1.0]`.
+ * Driven by unfiltered angular velocity + optional linear-acceleration shake impulse
+ * (or legacy `deltaGyro / dt` via [step]/[sampleAt]), tuned slightly overdamped
+ * (`zeta = 1.05`) for natural weighted settling without rubbery bounce, and clamped
+ * strictly to `[-1.0, 1.0]`.
  *
  * Uses only primitive fields and writes results into the caller's [FloatArray] buffer.
  */
@@ -33,7 +35,7 @@ class SpringPhysics {
 
     /**
      * Allocation-free per-frame sampler computing `dt` from [nowNanos] and writing
-     * `[physicsX, physicsY]` into [out].
+     * `[physicsX, physicsY]` into [out] using `(gyro - prevGyro) / dt`.
      */
     fun sampleAt(nowNanos: Long, gyroX: Float, gyroY: Float, out: FloatArray) {
         val dtSec = if (lastNanos != 0L) {
@@ -43,6 +45,20 @@ class SpringPhysics {
         }
         lastNanos = nowNanos
         step(gyroX, gyroY, dtSec, out)
+    }
+
+    /**
+     * Allocation-free per-frame sampler computing `dt` from [nowNanos] and driving the spring
+     * directly from unfiltered angular velocity + linear acceleration shake impulse `[driveX, driveY]`.
+     */
+    fun sampleDriveAt(nowNanos: Long, driveX: Float, driveY: Float, out: FloatArray) {
+        val dtSec = if (lastNanos != 0L) {
+            ((nowNanos - lastNanos) / NANOS_PER_SEC).toFloat()
+        } else {
+            0f
+        }
+        lastNanos = nowNanos
+        stepDrive(driveX, driveY, dtSec, out)
     }
 
     /**
@@ -74,11 +90,29 @@ class SpringPhysics {
         prevGyroX = safeGyroX
         prevGyroY = safeGyroY
 
+        stepDrive(gvx, gvy, dtSec, out)
+    }
+
+    /**
+     * Advances the spring-damper simulation by [dtSec] seconds using a direct drive force
+     * `[driveX, driveY]` (angular velocity + linear shake impulse), writing `[physicsX, physicsY]`
+     * into [out].
+     */
+    fun stepDrive(driveX: Float, driveY: Float, dtSec: Float, out: FloatArray) {
+        val safeDriveX = if (driveX.isFinite()) driveX.coerceIn(-MAX_GYRO_VEL, MAX_GYRO_VEL) else 0f
+        val safeDriveY = if (driveY.isFinite()) driveY.coerceIn(-MAX_GYRO_VEL, MAX_GYRO_VEL) else 0f
+
+        if (!dtSec.isFinite() || dtSec <= 0f) {
+            out[0] = posX
+            out[1] = posY
+            return
+        }
+
         var remaining = dtSec.coerceAtMost(MAX_DT_SEC)
         while (remaining > 0f) {
             val h = if (remaining > MAX_SUBSTEP_SEC) MAX_SUBSTEP_SEC else remaining
-            val ax = DRIVE_GAIN * gvx - STIFFNESS_K * posX - DAMPING_C * velX
-            val ay = DRIVE_GAIN * gvy - STIFFNESS_K * posY - DAMPING_C * velY
+            val ax = DRIVE_GAIN * safeDriveX - STIFFNESS_K * posX - DAMPING_C * velX
+            val ay = DRIVE_GAIN * safeDriveY - STIFFNESS_K * posY - DAMPING_C * velY
             velX += ax * h
             velY += ay * h
             posX += velX * h
@@ -116,13 +150,13 @@ class SpringPhysics {
     }
 
     companion object {
-        const val STIFFNESS_K: Float = 49.0f
-        const val DAMPING_C: Float = 15.4f
-        const val DRIVE_GAIN: Float = 12.0f
+        const val STIFFNESS_K: Float = 36.0f
+        const val DAMPING_C: Float = 12.6f
+        const val DRIVE_GAIN: Float = 18.0f
         const val MAX_DT_SEC: Float = 0.10f
         const val MIN_DT_SEC: Float = 1e-4f
         const val MAX_SUBSTEP_SEC: Float = 1f / 120f
-        const val MAX_GYRO_VEL: Float = 12.0f
+        const val MAX_GYRO_VEL: Float = 14.0f
         private const val REST_EPSILON: Float = 1e-6f
         private const val NANOS_PER_SEC: Double = 1_000_000_000.0
     }

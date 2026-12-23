@@ -120,4 +120,51 @@ class SpringPhysicsTest {
         assertTrue("30Hz ($p30) and 60Hz ($p60) peaks diverged too much", abs(p30 - p60) < 0.05f)
         assertTrue("60Hz ($p60) and 120Hz ($p120) peaks diverged too much", abs(p60 - p120) < 0.02f)
     }
+
+    @Test
+    fun linearShakeAndUnfilteredTiltDriveReachTargetRangeAndSettleCleanly() {
+        val filter = MotionFilter()
+        val physics = SpringPhysics()
+        val gyroOut = FloatArray(2)
+        val driveOut = FloatArray(2)
+        val physOut = FloatArray(2)
+        val dtNanos = 16_666_667L
+        var now = 1_000_000_000L
+
+        // Stationary IMU noise below deadzone must produce zero drive and zero physics.
+        filter.onSensorQuaternion(1f, 0f, 0f, 0f)
+        for (i in 0 until 20) {
+            filter.onLinearAcceleration(0.18f, -0.15f)
+            filter.sampleAt(now, 1f, DisplayRotation.ROTATION_0, gyroOut, driveOut)
+            physics.sampleDriveAt(now, driveOut[0], driveOut[1], physOut)
+            assertEquals(0f, driveOut[0], 1e-6f)
+            assertEquals(0f, physOut[0], 1e-6f)
+            now += dtNanos
+        }
+
+        // Pure translational shake (zero rotation!) must still drive uPhysics into [0.35, 1.0].
+        var shakePeak = 0f
+        var minAfterShake = 0f
+        var shakePeaked = false
+        for (i in 0 until 150) {
+            if (i < 10) {
+                filter.onLinearAcceleration(-9.5f, 0f)
+            }
+            filter.sampleAt(now, 1f, DisplayRotation.ROTATION_0, gyroOut, driveOut)
+            physics.sampleDriveAt(now, driveOut[0], driveOut[1], physOut)
+            assertTrue(physOut[0] in -1f..1f)
+            if (physOut[0] > shakePeak) {
+                shakePeak = physOut[0]
+            } else if (physOut[0] < shakePeak - 1e-4f) {
+                shakePeaked = true
+            }
+            if (shakePeaked && physOut[0] < minAfterShake) {
+                minAfterShake = physOut[0]
+            }
+            now += dtNanos
+        }
+        assertTrue("Expected linear shake peak in [0.35, 1.0], got $shakePeak", shakePeak in 0.35f..1.0f)
+        assertTrue("Shake settle must not overshoot rubberily, got $minAfterShake", minAfterShake >= -1e-4f)
+        assertTrue("Expected shake to settle near zero, got ${physOut[0]}", abs(physOut[0]) < 0.01f)
+    }
 }
