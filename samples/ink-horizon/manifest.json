@@ -1,0 +1,182 @@
+{
+  "schema": 1,
+  "id": "ink-horizon",
+  "name": "Ink Horizon",
+  "version": "1.1.0",
+  "author": "Vitro",
+  "description": "Monochrome ink-wash 3D black hole with sweeping diagonal plasma, 360-degree starfield, and a living foreground character with wake-up blink, gaze tracking, and spring hair physics.",
+  "license": "MIT",
+  "post": {
+    "exposure": 1.0,
+    "tonemap": "aces",
+    "bloom": {
+      "enabled": true,
+      "threshold": 1.05,
+      "knee": 0.5,
+      "intensity": 0.62,
+      "radius": 0.85
+    }
+  },
+  "textures": [
+    {
+      "slot": 0,
+      "path": "assets/girl_open.webp",
+      "colorSpace": "srgb",
+      "filter": "linear",
+      "wrap": "clamp",
+      "mipmaps": false
+    },
+    {
+      "slot": 1,
+      "path": "assets/girl_closed.webp",
+      "colorSpace": "srgb",
+      "filter": "linear",
+      "wrap": "clamp",
+      "mipmaps": false
+    },
+    {
+      "slot": 2,
+      "path": "assets/masks.webp",
+      "colorSpace": "linear",
+      "filter": "linear",
+      "wrap": "clamp",
+      "mipmaps": false
+    }
+  ],
+  "params": [
+    {
+      "id": "pStarColor",
+      "type": "color",
+      "label": "Star tint",
+      "group": "Colors",
+      "default": "#DCE4F2"
+    },
+    {
+      "id": "pOuterPlasmaColor",
+      "type": "color",
+      "label": "Outer plasma",
+      "group": "Colors",
+      "default": "#8C96A8"
+    },
+    {
+      "id": "pInnerPlasmaColor",
+      "type": "color",
+      "label": "Inner plasma",
+      "group": "Colors",
+      "default": "#F2F5FA"
+    },
+    {
+      "id": "pBrightness",
+      "type": "float",
+      "label": "Brightness",
+      "group": "Atmosphere",
+      "default": 0.85,
+      "min": 0.35,
+      "max": 1.8,
+      "step": 0.05
+    },
+    {
+      "id": "pRimGlow",
+      "type": "float",
+      "label": "Rim & glass glow",
+      "group": "Atmosphere",
+      "default": 0.75,
+      "min": 0.0,
+      "max": 1.8,
+      "step": 0.05
+    },
+    {
+      "id": "pCameraDistance",
+      "type": "float",
+      "label": "Camera distance",
+      "group": "Camera & Motion",
+      "default": 9.2,
+      "min": 6.5,
+      "max": 14.0,
+      "step": 0.1
+    },
+    {
+      "id": "pMotionPreset",
+      "type": "enum",
+      "label": "Motion",
+      "group": "Camera & Motion",
+      "default": "Calm",
+      "options": ["Still", "Calm", "Flow", "Fast"]
+    },
+    {
+      "id": "pPhysicsStrength",
+      "type": "float",
+      "label": "Hair & gaze",
+      "group": "Camera & Motion",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pUnlockTransition",
+      "type": "bool",
+      "label": "Unlock transition",
+      "group": "Camera & Motion",
+      "default": true
+    }
+  ],
+  "presets": [
+    {
+      "name": "Monochrome",
+      "values": {
+        "pStarColor": "#DCE4F2",
+        "pOuterPlasmaColor": "#8C96A8",
+        "pInnerPlasmaColor": "#F2F5FA",
+        "pBrightness": 0.85,
+        "pRimGlow": 0.75,
+        "pCameraDistance": 9.2,
+        "pMotionPreset": "Calm",
+        "pPhysicsStrength": 1.0,
+        "pUnlockTransition": true
+      }
+    },
+    {
+      "name": "VoidViolet",
+      "values": {
+        "pStarColor": "#D8E2F8",
+        "pOuterPlasmaColor": "#5A46A8",
+        "pInnerPlasmaColor": "#C9B6FF",
+        "pBrightness": 0.9,
+        "pRimGlow": 0.95,
+        "pCameraDistance": 9.0,
+        "pMotionPreset": "Flow",
+        "pPhysicsStrength": 1.0,
+        "pUnlockTransition": true
+      }
+    },
+    {
+      "name": "EclipseGold",
+      "values": {
+        "pStarColor": "#F4EBD8",
+        "pOuterPlasmaColor": "#9E682B",
+        "pInnerPlasmaColor": "#F5D59C",
+        "pBrightness": 0.88,
+        "pRimGlow": 0.9,
+        "pCameraDistance": 9.2,
+        "pMotionPreset": "Calm",
+        "pPhysicsStrength": 1.0,
+        "pUnlockTransition": true
+      }
+    },
+    {
+      "name": "MidnightInk",
+      "values": {
+        "pStarColor": "#A8B4C8",
+        "pOuterPlasmaColor": "#525B6B",
+        "pInnerPlasmaColor": "#BAC4D4",
+        "pBrightness": 0.58,
+        "pRimGlow": 0.5,
+        "pCameraDistance": 9.8,
+        "pMotionPreset": "Still",
+        "pPhysicsStrength": 0.75,
+        "pUnlockTransition": true
+      }
+    }
+  ]
+}
