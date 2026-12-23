@@ -359,8 +359,10 @@ private fun StudioPreviewChrome(
             title = state.manifest?.name ?: state.packageId,
             subtitle = state.sourcePresetName,
             diagnosticsVisible = state.diagnosticsVisible,
+            isWakeSimulating = state.isWakeSimulating,
             isUnlockSimulating = state.isUnlockSimulating,
             onBack = onBack,
+            onSimulateWake = viewModel::simulateWake,
             onSimulateUnlock = viewModel::simulateUnlock,
             onToggleDiagnostics = viewModel::toggleDiagnostics,
         )
@@ -387,8 +389,10 @@ private fun StudioTopBar(
     title: String,
     subtitle: String?,
     diagnosticsVisible: Boolean,
+    isWakeSimulating: Boolean,
     isUnlockSimulating: Boolean,
     onBack: () -> Unit,
+    onSimulateWake: () -> Unit,
     onSimulateUnlock: () -> Unit,
     onToggleDiagnostics: () -> Unit,
 ) {
@@ -451,6 +455,34 @@ private fun StudioTopBar(
                     color = ObsidianTokens.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button, onClick = onSimulateWake)
+                .testTag("studio_simulate_wake"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .obsidianPill(
+                        selected = isWakeSimulating,
+                        shape = pillShape,
+                        restingColor = ObsidianTokens.GlassScrim,
+                        restingBorderColor = ObsidianTokens.HairlineControl,
+                    )
+                    .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = VitroIcons.Wake,
+                    contentDescription = "Simulate wake",
+                    tint = if (isWakeSimulating) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }

@@ -19,6 +19,7 @@ import com.izakfoster.vitro.signals.LockState
 import com.izakfoster.vitro.signals.MotionFilter
 import com.izakfoster.vitro.signals.MotionSource
 import com.izakfoster.vitro.signals.ScrollSmoother
+import com.izakfoster.vitro.signals.SpringPhysics
 import com.izakfoster.vitro.signals.UniformInputs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,10 +54,12 @@ class VitroEngine(
     private val motionFilter = MotionFilter()
     private val motionSource = MotionSource(context, motionFilter)
     private val scrollSmoother = ScrollSmoother()
+    private val springPhysics = SpringPhysics()
 
     // Render-thread-only scratch buffers and snapshot cache for zero steady-state allocations.
-    private val lockScratch = FloatArray(2)
+    private val lockScratch = FloatArray(3)
     private val motionScratch = FloatArray(2)
+    private val physicsScratch = FloatArray(2)
     private var lastSampledInputs: UniformInputs = UniformInputs.Neutral
     private var lastKeyguardPollNanos: Long = Long.MIN_VALUE
 
@@ -102,6 +105,9 @@ class VitroEngine(
             synchronized(gateLock) {
                 val sensorActive = !destroyed && lastGateOpen && gyroSensitivity > 0f
                 motionSource.setActive(sensorActive)
+                if (gyroSensitivity <= 0f) {
+                    springPhysics.reset()
+                }
             }
         }
 
@@ -309,9 +315,10 @@ class VitroEngine(
         val open: Boolean
         val transitionToOpen: Boolean
         val transitionToClosed: Boolean
+        val interactive: Boolean
         val rt: RenderThread?
         synchronized(gateLock) {
-            val interactive = screenInteractive && (powerManager?.isInteractive ?: true)
+            interactive = screenInteractive && (powerManager?.isInteractive ?: true)
             open = !destroyed && engineVisible && interactive && surfaceValid
             transitionToOpen = open && !lastGateOpen
             transitionToClosed = !open && lastGateOpen
@@ -325,14 +332,17 @@ class VitroEngine(
             displayRotation = displayRotationProvider()
             if (!isPreviewCached) {
                 lockSignal?.keyguardLocked(keyguardLockedProvider())
-                lockSignal?.visible(true)
             }
+            lockSignal?.visible(true)
+            springPhysics.reset()
             scrollSmoother.resetClock()
             session.requestGateOpenCheck()
         } else if (transitionToClosed) {
-            if (!isPreviewCached) {
-                lockSignal?.visible(false)
+            lockSignal?.visible(false)
+            if (!interactive && !isPreviewCached) {
+                lockSignal?.screenOff()
             }
+            springPhysics.reset()
             scrollSmoother.resetClock()
         }
         rt?.setGate(open)
@@ -355,6 +365,7 @@ class VitroEngine(
         } else {
             lockScratch[0] = 1f
             lockScratch[1] = 0f
+            lockScratch[2] = 0f
         }
         motionFilter.sampleAt(frameTimeNanos, gyroSensitivity, displayRotation, motionScratch)
         val scroll = scrollSmoother.sampleAt(
@@ -363,14 +374,26 @@ class VitroEngine(
         )
         val lockState = lockScratch[0]
         val unlockPulse = lockScratch[1]
+        val screenOnTime = lockScratch[2]
         val gyroX = motionScratch[0]
         val gyroY = motionScratch[1]
+        if (gyroSensitivity > 0f) {
+            springPhysics.sampleAt(frameTimeNanos, gyroX, gyroY, physicsScratch)
+        } else {
+            physicsScratch[0] = 0f
+            physicsScratch[1] = 0f
+        }
+        val physicsX = physicsScratch[0]
+        val physicsY = physicsScratch[1]
         val cached = lastSampledInputs
         if (cached.gyroX == gyroX &&
             cached.gyroY == gyroY &&
             cached.scroll == scroll &&
             cached.lockState == lockState &&
-            cached.unlockPulse == unlockPulse
+            cached.unlockPulse == unlockPulse &&
+            cached.screenOnTime == screenOnTime &&
+            cached.physicsX == physicsX &&
+            cached.physicsY == physicsY
         ) {
             return cached
         }
@@ -380,6 +403,9 @@ class VitroEngine(
             scroll = scroll,
             lockState = lockState,
             unlockPulse = unlockPulse,
+            screenOnTime = screenOnTime,
+            physicsX = physicsX,
+            physicsY = physicsY,
         )
         lastSampledInputs = next
         return next

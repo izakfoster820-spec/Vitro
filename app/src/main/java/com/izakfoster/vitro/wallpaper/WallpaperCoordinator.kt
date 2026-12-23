@@ -14,6 +14,7 @@ import com.izakfoster.vitro.gl.RenderConfig
 import com.izakfoster.vitro.gl.RenderState
 import com.izakfoster.vitro.gl.TierProfile
 import com.izakfoster.vitro.pkg.PackageStore
+import com.izakfoster.vitro.pkg.TextureBoundsValidator
 import com.izakfoster.vitro.pkg.model.InstalledPackage
 import com.izakfoster.vitro.pkg.model.LoadedPackage
 import com.izakfoster.vitro.pkg.model.LoadedTexture
@@ -47,9 +48,11 @@ class PackageStoreSnapshotLoader(
             if (!fragFile.isFile) return null
             val fragSource = fragFile.readText(Charsets.UTF_8)
             val textures = installed.manifest.textures.map { spec ->
+                val resolvedFile = TextureBoundsValidator.resolveSafeTextureFile(installed.directory, spec.resolvedPath)
+                    ?: return null
                 LoadedTexture(
                     spec = spec,
-                    absolutePath = File(installed.directory, spec.file).absolutePath,
+                    absolutePath = resolvedFile.absolutePath,
                 )
             }
             val loaded = LoadedPackage(

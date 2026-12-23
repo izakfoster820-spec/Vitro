@@ -42,7 +42,7 @@ sealed interface ArchiveExtractResult {
  * and 48-entry cap (`E103`).
  */
 object VtrArchiveReader {
-    private val TEXTURE_PATH_REGEX = Regex("^textures/[a-z0-9_-]{1,48}\\.(png|webp)$")
+    private val TEXTURE_PATH_REGEX = Regex("^(assets|textures)/[a-z0-9_-]{1,48}\\.(png|webp)$")
     private val ALLOWED_ROOT_FILES = setOf("manifest.json", "scene.frag", "preview.webp")
     private const val STREAM_BUFFER_SIZE = 16 * 1024
 
@@ -143,7 +143,7 @@ object VtrArchiveReader {
                     }
 
                     if (isDir) {
-                        if (normalized != "textures") {
+                        if (normalized != "textures" && normalized != "assets") {
                             return ArchiveExtractResult.Error(
                                 ImportError(
                                     code = "E104",

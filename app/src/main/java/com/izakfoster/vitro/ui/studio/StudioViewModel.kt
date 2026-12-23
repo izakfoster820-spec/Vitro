@@ -36,6 +36,7 @@ import com.izakfoster.vitro.signals.MotionSource
 import com.izakfoster.vitro.signals.PowerGovernor
 import com.izakfoster.vitro.signals.PowerSnapshot
 import com.izakfoster.vitro.signals.PowerSource
+import com.izakfoster.vitro.signals.SpringPhysics
 import com.izakfoster.vitro.signals.UniformInputs
 import com.izakfoster.vitro.wallpaper.VitroWallpaperService
 import kotlinx.coroutines.CoroutineDispatcher
@@ -173,6 +174,7 @@ data class StudioState(
     val effectiveTier: TierProfile = TierProfile.BALANCED,
     val governorReason: String? = null,
     val diagnosticsVisible: Boolean = false,
+    val isWakeSimulating: Boolean = false,
     val isUnlockSimulating: Boolean = false,
     val isSavingPreset: Boolean = false,
     val isApplyingWallpaper: Boolean = false,
@@ -245,8 +247,10 @@ class StudioViewModel(
 ) : ViewModel() {
 
     private val lockSignal = LockSignal(clock = clock, initialState = LockState.Unlocked)
-    private val lockSampleBuf = FloatArray(2)
+    private val springPhysics = SpringPhysics()
+    private val lockSampleBuf = FloatArray(3)
     private val gyroSampleBuf = FloatArray(2)
+    private val physicsSampleBuf = FloatArray(2)
 
     private val _uiState = MutableStateFlow(StudioState(packageId = packageId))
     val uiState: StateFlow<StudioState> = _uiState.asStateFlow()
@@ -265,6 +269,7 @@ class StudioViewModel(
 
     private var cachedLoadedPackage: LoadedPackage? = null
     private var configRevision: Long = 0L
+    private var wakeBadgeJob: Job? = null
     private var unlockBadgeJob: Job? = null
     private var powerStarted: Boolean = false
 
@@ -284,12 +289,21 @@ class StudioViewModel(
             rotation = displayRotationProvider(),
             out = gyroSampleBuf,
         )
+        if (currentGyroSensitivity > 0f) {
+            springPhysics.sampleAt(nowNanos, gyroSampleBuf[0], gyroSampleBuf[1], physicsSampleBuf)
+        } else {
+            physicsSampleBuf[0] = 0f
+            physicsSampleBuf[1] = 0f
+        }
         return UniformInputs(
             gyroX = gyroSampleBuf[0],
             gyroY = gyroSampleBuf[1],
             scroll = LOCKED_SCROLL_CENTER,
             lockState = lockSampleBuf[0],
             unlockPulse = lockSampleBuf[1],
+            screenOnTime = lockSampleBuf[2],
+            physicsX = physicsSampleBuf[0],
+            physicsY = physicsSampleBuf[1],
         )
     }
 
@@ -386,6 +400,10 @@ class StudioViewModel(
 
     fun onResumeChanged(resumed: Boolean) {
         isResumed = resumed
+        lockSignal.visible(resumed)
+        if (!resumed) {
+            springPhysics.reset()
+        }
         previewRenderer.setGate(resumed)
         motionController.setActive(resumed && currentGyroSensitivity > 0f)
     }
@@ -524,6 +542,16 @@ class StudioViewModel(
     fun toggleDiagnostics() {
         _uiState.update { state ->
             state.copy(diagnosticsVisible = !state.diagnosticsVisible)
+        }
+    }
+
+    fun simulateWake() {
+        lockSignal.simulateWake()
+        _uiState.update { it.copy(isWakeSimulating = true) }
+        wakeBadgeJob?.cancel()
+        wakeBadgeJob = viewModelScope.launch {
+            delay(SIMULATE_WAKE_BADGE_MS)
+            _uiState.update { it.copy(isWakeSimulating = false) }
         }
     }
 
@@ -666,6 +694,9 @@ class StudioViewModel(
 
     internal fun currentLockState(): LockState = lockSignal.currentState()
 
+    internal fun currentScreenOnTime(nowNanos: Long = clock.monotonicNanos()): Float =
+        lockSignal.sampleScreenOnTime(nowNanos)
+
     private fun updateParamValue(paramId: String, value: JsonElement) {
         _uiState.update { state ->
             val updated = LinkedHashMap<String, JsonElement>(state.values)
@@ -701,6 +732,7 @@ class StudioViewModel(
     }
 
     override fun onCleared() {
+        wakeBadgeJob?.cancel()
         unlockBadgeJob?.cancel()
         previewRenderer.inputSampler = null
         motionController.close()
@@ -725,6 +757,7 @@ class StudioViewModel(
         const val ENGINE_BLOOM_INTENSITY_STEP: Float = 0.05f
         const val ENGINE_BLOOM_THRESHOLD_STEP: Float = 0.1f
         const val MAX_PRESET_NAME_LENGTH: Int = 48
+        private const val SIMULATE_WAKE_BADGE_MS: Long = 1_500L
         private const val SIMULATE_UNLOCK_BADGE_MS: Long = 1_500L
 
         internal fun buildCanonicalValues(

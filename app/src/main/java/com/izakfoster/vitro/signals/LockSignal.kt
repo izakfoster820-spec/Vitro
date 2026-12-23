@@ -28,6 +28,10 @@ class LockSignal(
     private var isKeyguardLocked: Boolean = (initialState == LockState.Locked || initialState == LockState.Off)
     private var hasAcceptedUserPresent: Boolean = false
     private var lastAcceptedUserPresentNanos: Long = 0L
+    private var screenOnElapsedSec: Float = 0f
+    private var lastScreenOnSampleNanos: Long = Long.MIN_VALUE
+    private var screenWasOff: Boolean = (initialState == LockState.Off)
+    private var pendingWakeReset: Boolean = false
 
     /** True while the engine may need to poll KeyguardManager to detect a missed unlock broadcast. */
     @Volatile
@@ -43,6 +47,15 @@ class LockSignal(
         val now = clock.monotonicNanos()
         advanceTimeLocked(now)
         isKeyguardLocked = keyguardLocked
+        screenOnElapsedSec = 0f
+        screenWasOff = false
+        if (isVisible) {
+            lastScreenOnSampleNanos = now
+            pendingWakeReset = false
+        } else {
+            lastScreenOnSampleNanos = Long.MIN_VALUE
+            pendingWakeReset = true
+        }
         if (keyguardLocked) {
             enterStateLocked(LockState.Locked, now)
         } else if (state == LockState.Locked) {
@@ -54,6 +67,10 @@ class LockSignal(
 
     fun screenOff() = synchronized(lock) {
         isKeyguardLocked = true
+        screenWasOff = true
+        pendingWakeReset = false
+        screenOnElapsedSec = 0f
+        lastScreenOnSampleNanos = Long.MIN_VALUE
         enterStateLocked(LockState.Off, clock.monotonicNanos())
     }
 
@@ -69,9 +86,23 @@ class LockSignal(
     fun visible(visible: Boolean) = synchronized(lock) {
         val now = clock.monotonicNanos()
         advanceTimeLocked(now)
-        isVisible = visible
-        if (visible && state == LockState.Armed) {
-            enterStateLocked(LockState.Unlocking, now)
+        if (visible) {
+            if (screenWasOff || pendingWakeReset) {
+                screenOnElapsedSec = 0f
+                screenWasOff = false
+                pendingWakeReset = false
+            }
+            lastScreenOnSampleNanos = now
+            isVisible = true
+            if (state == LockState.Armed) {
+                enterStateLocked(LockState.Unlocking, now)
+            }
+        } else {
+            if (isVisible && state != LockState.Off) {
+                advanceScreenOnTimeLocked(now)
+            }
+            lastScreenOnSampleNanos = Long.MIN_VALUE
+            isVisible = false
         }
     }
 
@@ -101,17 +132,38 @@ class LockSignal(
         enterStateLocked(LockState.Unlocking, now)
     }
 
+    /**
+     * Resets `uScreenOnTime` to `0.0` to preview lock-screen wake animations without
+     * altering `uLockState` or `uUnlockPulse`.
+     */
+    fun simulateWake() = synchronized(lock) {
+        val now = clock.monotonicNanos()
+        isVisible = true
+        screenWasOff = false
+        pendingWakeReset = false
+        screenOnElapsedSec = 0f
+        lastScreenOnSampleNanos = now
+    }
+
     fun sample(): Pair<Float, Float> = synchronized(lock) {
         val now = clock.monotonicNanos()
         advanceTimeLocked(now)
         evaluateLocked(now)
     }
 
+    fun sampleScreenOnTime(nowNanos: Long = clock.monotonicNanos()): Float = synchronized(lock) {
+        advanceTimeLocked(nowNanos)
+        advanceScreenOnTimeLocked(nowNanos)
+        if (state == LockState.Off) 0f else screenOnElapsedSec
+    }
+
     /**
-     * Allocation-free sampling helper writing `[uLockState, uUnlockPulse]` into [out].
+     * Allocation-free sampling helper writing `[uLockState, uUnlockPulse]` (and `uScreenOnTime`
+     * at index `2` when `out.size >= 3`) into [out].
      */
     fun sampleAt(nowNanos: Long, out: FloatArray) = synchronized(lock) {
         advanceTimeLocked(nowNanos)
+        advanceScreenOnTimeLocked(nowNanos)
         when (state) {
             LockState.Off, LockState.Locked, LockState.Armed -> {
                 out[0] = 0f
@@ -126,6 +178,9 @@ class LockSignal(
                 out[0] = smoothstep(0f, LOCK_STATE_EASE_SEC, tSec)
                 out[1] = pulseValue(tSec)
             }
+        }
+        if (out.size >= 3) {
+            out[2] = if (state == LockState.Off) 0f else screenOnElapsedSec
         }
     }
 
@@ -162,6 +217,23 @@ class LockSignal(
         }
     }
 
+    private fun advanceScreenOnTimeLocked(nowNanos: Long) {
+        if (state == LockState.Off) {
+            screenOnElapsedSec = 0f
+            lastScreenOnSampleNanos = Long.MIN_VALUE
+            return
+        }
+        if (!isVisible) return
+        if (lastScreenOnSampleNanos == Long.MIN_VALUE) {
+            lastScreenOnSampleNanos = nowNanos
+            return
+        }
+        val dtNanos = (nowNanos - lastScreenOnSampleNanos).coerceAtLeast(0L)
+        lastScreenOnSampleNanos = nowNanos
+        val next = screenOnElapsedSec + (dtNanos / NANOS_PER_SEC).toFloat()
+        screenOnElapsedSec = next.coerceIn(0f, MAX_SCREEN_ON_TIME_SEC)
+    }
+
     private fun evaluateLocked(nowNanos: Long): Pair<Float, Float> {
         return when (state) {
             LockState.Off, LockState.Locked, LockState.Armed -> 0f to 0f
@@ -190,6 +262,7 @@ class LockSignal(
         const val LOCK_STATE_EASE_SEC: Float = 0.8f
         const val PULSE_PEAK_SEC: Float = 0.3f
         const val PULSE_DURATION_SEC: Float = 1.5f
+        const val MAX_SCREEN_ON_TIME_SEC: Float = 3_600f
         private const val NANOS_PER_SEC: Double = 1_000_000_000.0
     }
 }

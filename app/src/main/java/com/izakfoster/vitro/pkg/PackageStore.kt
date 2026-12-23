@@ -116,9 +116,11 @@ class PackageStore(
         if (!fragFile.isFile) return null
         val fragSource = fragFile.readText(Charsets.UTF_8)
         val loadedTextures = installed.manifest.textures.map { spec ->
+            val resolvedFile = TextureBoundsValidator.resolveSafeTextureFile(installed.directory, spec.resolvedPath)
+                ?: return null
             LoadedTexture(
                 spec = spec,
-                absolutePath = File(installed.directory, spec.file).absolutePath,
+                absolutePath = resolvedFile.absolutePath,
             )
         }
         return LoadedPackage(
@@ -295,13 +297,15 @@ class PackageStore(
                 result.add(name)
             }
         }
-        val texturesDir = File(root, "textures")
-        if (texturesDir.isDirectory) {
-            texturesDir.listFiles()
-                .orEmpty()
-                .filter { it.isFile }
-                .sortedBy { it.name }
-                .forEach { result.add("textures/${it.name}") }
+        for (dirName in listOf("textures", "assets")) {
+            val subDir = File(root, dirName)
+            if (subDir.isDirectory) {
+                subDir.listFiles()
+                    .orEmpty()
+                    .filter { it.isFile }
+                    .sortedBy { it.name }
+                    .forEach { result.add("$dirName/${it.name}") }
+            }
         }
         return result
     }

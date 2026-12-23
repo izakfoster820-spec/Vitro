@@ -91,9 +91,249 @@ jobs:
           done
           test "$FOUND" -eq 1
 
-      - name: Validate .vtr archive layouts
+      - name: Validate .vtr archives, textures & bindings
         run: |
-          python3 -c "import glob, re, sys, zipfile; vtrs = sorted(glob.glob('samples/*/*.vtr')); assert vtrs, 'No .vtr files found under samples/'; pat = re.compile(r'^(manifest\.json|scene\.frag|preview\.webp|textures/[a-z0-9_-]{1,48}\.(png|webp))$'); [print('Checking', p) or ((lambda ns: (sys.exit(f'{p}: missing manifest.json or scene.frag: {ns}') if not {'manifest.json', 'scene.frag'}.issubset(ns) else None, sys.exit(f'{p}: unexpected entries: {ns}') if any(not pat.match(n) for n in ns) else None))(set(zipfile.ZipFile(p).namelist()))) for p in vtrs]; print('All .vtr archives valid:', len(vtrs))"
+          python3 - <<'PY'
+          import glob, json, re, struct, sys, zipfile
+
+          MAX_DIM = 2048
+          MAX_FILE_BYTES = 16 * 1024 * 1024
+          MAX_TOTAL_BYTES = 64 * 1024 * 1024
+          MAX_SLOT_TEX = 4
+          MAX_LEGACY_TEX = 8
+
+          ENTRY_PAT = re.compile(r'^(manifest\.json|scene\.frag|preview\.webp|(assets|textures)/[a-z0-9_-]{1,48}\.(png|webp))$')
+          SLOT_PATH_PAT = re.compile(r'^(assets|textures)/[a-z0-9_-]{1,48}\.(png|webp)$')
+          LEGACY_FILE_PAT = re.compile(r'^textures/[a-z0-9_-]{1,48}\.(png|webp)$')
+          LEGACY_UNIFORM_PAT = re.compile(r'^t[A-Z][A-Za-z0-9]{0,30}$')
+          SLOT_KEYS = {'slot', 'path', 'filter', 'wrap', 'colorSpace', 'mipmaps'}
+          LEGACY_KEYS = {'uniform', 'file', 'colorSpace', 'filter', 'wrap', 'mipmaps'}
+          FILTER_VALS = {'linear', 'nearest'}
+          WRAP_VALS = {'clamp', 'repeat', 'mirror'}
+          CS_VALS = {'srgb', 'linear'}
+          ENGINE_TYPES = {
+              'uTime': 'float',
+              'uResolution': 'vec2',
+              'uGyro': 'vec2',
+              'uScroll': 'float',
+              'uLockState': 'float',
+              'uUnlockPulse': 'float',
+              'uQuality': 'int',
+              'uScreenOnTime': 'float',
+              'uPhysics': 'vec2',
+          }
+          SLOT_TEX_UNIFORMS = {f'uTex{i}': i for i in range(4)}
+          SLOT_SIZE_UNIFORMS = {f'uTex{i}Size': i for i in range(4)}
+          UNIFORM_PAT = re.compile(r'\buniform\s+(?:(?:highp|mediump|lowp)\s+)?(float|vec2|vec3|vec4|int|bool|sampler2D)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\[\s*\d+\s*\])?\s*;')
+
+          def fail(pkg, msg):
+              sys.exit(f'{pkg}: {msg}')
+
+          def strip_comments(src):
+              src = re.sub(r'/\*.*?\*/', ' ', src, flags=re.S)
+              return re.sub(r'//[^\n]*', '', src)
+
+          def is_unsafe_raw(name):
+              return (
+                  not name
+                  or '\x00' in name
+                  or name.startswith('/')
+                  or '\\' in name
+                  or '..' in name.split('/')
+              )
+
+          def normalize(name):
+              return '/'.join(p for p in name.split('/') if p and p != '.')
+
+          def is_ignored(norm):
+              return norm == '__MACOSX' or norm.startswith('__MACOSX/') or norm == '.DS_Store' or norm.endswith('/.DS_Store')
+
+          def read_img_header(data):
+              if len(data) < 24:
+                  return None
+              if data[:8] == b'\x89PNG\r\n\x1a\n':
+                  if len(data) < 26:
+                      return None
+                  chunk_len = struct.unpack('>I', data[8:12])[0]
+                  if chunk_len < 13 or data[12:16] != b'IHDR':
+                      return None
+                  w, h = struct.unpack('>II', data[16:24])
+                  bit_depth = data[24]
+                  color_type = data[25]
+                  if bit_depth not in {1, 2, 4, 8, 16} or color_type not in {0, 2, 3, 4, 6}:
+                      return None
+                  return ('PNG', w, h, bit_depth)
+              if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+                  chunk = data[12:16]
+                  if chunk == b'VP8 ':
+                      if len(data) < 30 or data[23:26] != b'\x9d\x01\x2a':
+                          return None
+                      w = struct.unpack('<H', data[26:28])[0] & 0x3FFF
+                      h = struct.unpack('<H', data[28:30])[0] & 0x3FFF
+                      return ('WEBP', w, h, 8)
+                  if chunk == b'VP8L':
+                      if len(data) < 25 or data[20] != 0x2F:
+                          return None
+                      bits = struct.unpack('<I', data[21:25])[0]
+                      w = (bits & 0x3FFF) + 1
+                      h = ((bits >> 14) & 0x3FFF) + 1
+                      return ('WEBP', w, h, 8)
+                  if chunk == b'VP8X':
+                      if len(data) < 30:
+                          return None
+                      w = int.from_bytes(data[24:27], 'little') + 1
+                      h = int.from_bytes(data[27:30], 'little') + 1
+                      return ('WEBP', w, h, 8)
+              return None
+
+          vtrs = sorted(glob.glob('samples/*/*.vtr'))
+          assert vtrs, 'No .vtr files found under samples/'
+
+          for pkg in vtrs:
+              print('Checking', pkg)
+              with zipfile.ZipFile(pkg) as zf:
+                  files = {}
+                  for info in zf.infolist():
+                      raw = info.filename
+                      if is_unsafe_raw(raw):
+                          fail(pkg, f'unsafe archive path: {raw!r}')
+                      is_dir = info.is_dir() or raw.endswith('/')
+                      norm = normalize(raw)
+                      if is_ignored(norm):
+                          continue
+                      if is_dir:
+                          if norm not in {'textures', 'assets'}:
+                              fail(pkg, f'disallowed directory: {norm!r}')
+                          continue
+                      if norm in files:
+                          fail(pkg, f'duplicate entry: {norm!r}')
+                      if not ENTRY_PAT.match(norm):
+                          fail(pkg, f'unexpected entry: {norm!r}')
+                      files[norm] = info
+
+                  if 'manifest.json' not in files or 'scene.frag' not in files:
+                      fail(pkg, f'missing manifest.json or scene.frag: {sorted(files)}')
+
+                  manifest = json.loads(zf.read(files['manifest.json']).decode('utf-8'))
+                  if not isinstance(manifest, dict):
+                      fail(pkg, 'manifest.json root must be an object')
+
+                  textures = manifest.get('textures', [])
+                  if not isinstance(textures, list):
+                      fail(pkg, 'textures must be an array')
+
+                  mode = None
+                  declared_slots = set()
+                  declared_legacy = set()
+                  total_decoded = 0
+
+                  for idx, item in enumerate(textures):
+                      if not isinstance(item, dict):
+                          fail(pkg, f'textures[{idx}] must be an object')
+                      item_mode = 'slot' if ('slot' in item or 'path' in item) else 'legacy'
+                      if mode is None:
+                          mode = item_mode
+                          cap = MAX_SLOT_TEX if mode == 'slot' else MAX_LEGACY_TEX
+                          if len(textures) > cap:
+                              fail(pkg, f'too many textures ({len(textures)} > {cap})')
+                      elif mode != item_mode:
+                          fail(pkg, f'textures[{idx}] mixes slot and legacy texture schemas')
+
+                      if item_mode == 'slot':
+                          unknown = set(item.keys()) - SLOT_KEYS
+                          if unknown:
+                              fail(pkg, f'textures[{idx}] unknown keys: {sorted(unknown)}')
+                          slot = item.get('slot')
+                          if isinstance(slot, bool) or not isinstance(slot, int) or not (0 <= slot < MAX_SLOT_TEX):
+                              fail(pkg, f'textures[{idx}].slot must be int 0..3, got {slot!r}')
+                          if slot in declared_slots:
+                              fail(pkg, f'textures[{idx}].slot duplicate slot {slot}')
+                          declared_slots.add(slot)
+                          rel_path = item.get('path')
+                          if not isinstance(rel_path, str) or is_unsafe_raw(rel_path) or not SLOT_PATH_PAT.match(rel_path):
+                              fail(pkg, f'textures[{idx}].path invalid: {rel_path!r}')
+                          if rel_path not in files:
+                              fail(pkg, f'textures[{idx}].path missing in archive: {rel_path!r}')
+                          if 'colorSpace' in item and item['colorSpace'] not in CS_VALS:
+                              fail(pkg, f'textures[{idx}].colorSpace invalid: {item["colorSpace"]!r}')
+                          if 'filter' in item and item['filter'] not in FILTER_VALS:
+                              fail(pkg, f'textures[{idx}].filter invalid: {item["filter"]!r}')
+                          if 'wrap' in item and item['wrap'] not in WRAP_VALS:
+                              fail(pkg, f'textures[{idx}].wrap invalid: {item["wrap"]!r}')
+                          if 'mipmaps' in item and not isinstance(item['mipmaps'], bool):
+                              fail(pkg, f'textures[{idx}].mipmaps must be bool')
+                          use_mips = item.get('mipmaps', False)
+                      else:
+                          unknown = set(item.keys()) - LEGACY_KEYS
+                          if unknown:
+                              fail(pkg, f'textures[{idx}] unknown keys: {sorted(unknown)}')
+                          uniform = item.get('uniform')
+                          if not isinstance(uniform, str) or not LEGACY_UNIFORM_PAT.match(uniform):
+                              fail(pkg, f'textures[{idx}].uniform invalid: {uniform!r}')
+                          if uniform in declared_legacy:
+                              fail(pkg, f'textures[{idx}].uniform duplicate: {uniform!r}')
+                          declared_legacy.add(uniform)
+                          rel_path = item.get('file')
+                          if not isinstance(rel_path, str) or not LEGACY_FILE_PAT.match(rel_path):
+                              fail(pkg, f'textures[{idx}].file invalid: {rel_path!r}')
+                          if rel_path not in files:
+                              fail(pkg, f'textures[{idx}].file missing in archive: {rel_path!r}')
+                          if item.get('colorSpace') not in CS_VALS:
+                              fail(pkg, f'textures[{idx}].colorSpace invalid: {item.get("colorSpace")!r}')
+                          if 'filter' in item and item['filter'] not in FILTER_VALS:
+                              fail(pkg, f'textures[{idx}].filter invalid: {item["filter"]!r}')
+                          if 'wrap' in item and item['wrap'] not in WRAP_VALS:
+                              fail(pkg, f'textures[{idx}].wrap invalid: {item["wrap"]!r}')
+                          if 'mipmaps' in item and not isinstance(item['mipmaps'], bool):
+                              fail(pkg, f'textures[{idx}].mipmaps must be bool')
+                          use_mips = item.get('mipmaps', True)
+
+                      raw_bytes = zf.read(files[rel_path])
+                      if len(raw_bytes) > MAX_FILE_BYTES:
+                          fail(pkg, f'{rel_path} exceeds 16 MiB file cap')
+                      hdr = read_img_header(raw_bytes)
+                      if hdr is None:
+                          fail(pkg, f'{rel_path} is not a valid PNG or WebP image')
+                      _, w, h, bit_depth = hdr
+                      if bit_depth > 8:
+                          fail(pkg, f'{rel_path} bit depth {bit_depth} > 8')
+                      if w <= 0 or h <= 0 or w > MAX_DIM or h > MAX_DIM:
+                          fail(pkg, f'{rel_path} dimensions {w}x{h} outside 1..{MAX_DIM}')
+                      base = w * h * 4
+                      total_decoded += (base * 4 + 2) // 3 if use_mips else base
+                      if total_decoded > MAX_TOTAL_BYTES:
+                          fail(pkg, f'total decoded texture memory exceeds 64 MiB at {rel_path}')
+
+                  frag_src = strip_comments(zf.read(files['scene.frag']).decode('utf-8'))
+                  for m in UNIFORM_PAT.finditer(frag_src):
+                      utype, uname, arr = m.group(1), m.group(2), m.group(3)
+                      if arr:
+                          fail(pkg, f'uniform array not supported: {uname}{arr}')
+                      if uname.startswith('u'):
+                          if uname in SLOT_TEX_UNIFORMS:
+                              if utype != 'sampler2D':
+                                  fail(pkg, f'{uname} must be sampler2D, got {utype}')
+                              if SLOT_TEX_UNIFORMS[uname] not in declared_slots:
+                                  fail(pkg, f'{uname} references undeclared slot {SLOT_TEX_UNIFORMS[uname]}')
+                          elif uname in SLOT_SIZE_UNIFORMS:
+                              if utype != 'vec2':
+                                  fail(pkg, f'{uname} must be vec2, got {utype}')
+                              if SLOT_SIZE_UNIFORMS[uname] not in declared_slots:
+                                  fail(pkg, f'{uname} references undeclared slot {SLOT_SIZE_UNIFORMS[uname]}')
+                          else:
+                              expected = ENGINE_TYPES.get(uname)
+                              if expected is None:
+                                  fail(pkg, f'unknown engine uniform: {uname}')
+                              if utype != expected:
+                                  fail(pkg, f'{uname} must be {expected}, got {utype}')
+                      elif uname.startswith('t'):
+                          if uname not in declared_legacy:
+                              fail(pkg, f'legacy texture uniform {uname} not declared in manifest.json')
+                          if utype != 'sampler2D':
+                              fail(pkg, f'{uname} must be sampler2D, got {utype}')
+
+          print('All .vtr archives, textures, and bindings valid:', len(vtrs))
+          PY
 
   build-and-unit:
     name: Build, Unit Tests & Lint

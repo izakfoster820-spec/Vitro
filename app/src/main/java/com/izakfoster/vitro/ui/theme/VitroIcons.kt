@@ -135,6 +135,20 @@ object VitroIcons {
         }
     }
 
+    val Wake: ImageVector by lazy {
+        strokeIcon("Wake") {
+            circlePath(12f, 12f, 4f)
+            moveTo(12f, 3f); lineTo(12f, 5.5f)
+            moveTo(12f, 18.5f); lineTo(12f, 21f)
+            moveTo(3f, 12f); lineTo(5.5f, 12f)
+            moveTo(18.5f, 12f); lineTo(21f, 12f)
+            moveTo(5.64f, 5.64f); lineTo(7.4f, 7.4f)
+            moveTo(16.6f, 16.6f); lineTo(18.36f, 18.36f)
+            moveTo(18.36f, 5.64f); lineTo(16.6f, 7.4f)
+            moveTo(7.4f, 16.6f); lineTo(5.64f, 18.36f)
+        }
+    }
+
     val ChevronDown: ImageVector by lazy {
         strokeIcon("ChevronDown") {
             moveTo(6f, 9f); lineTo(12f, 15f); lineTo(18f, 9f)

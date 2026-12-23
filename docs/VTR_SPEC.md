@@ -1,6 +1,6 @@
 # Vitro `.vtr` Package Specification (Schema 1)
 
-Authoritative creator reference for Vitro v1.0 `.vtr` live shader wallpaper packages.
+Authoritative creator reference for Vitro v1.1 `.vtr` live shader wallpaper packages (100% backward compatible with v1.0.0 packages).
 
 ## 1. Archive Layout
 
@@ -11,27 +11,29 @@ A `.vtr` package is a standard ZIP archive (deflate or store) with these root-le
 ├── manifest.json         REQUIRED
 ├── scene.frag            REQUIRED  GLSL ES 3.00, UTF-8, LF or CRLF
 ├── preview.webp          OPTIONAL  (auto-generated at import if absent)
-└── textures/             OPTIONAL
+├── assets/               OPTIONAL  (v1.1 slot textures)
+│   └── <name>.png|.webp  name: [a-z0-9_-]{1,48}
+└── textures/             OPTIONAL  (v1.0/v1.1 textures)
     └── <name>.png|.webp  name: [a-z0-9_-]{1,48}
 ```
 
 - Silently ignored: `__MACOSX/**`, `**/.DS_Store`.
 - **Any other entry is rejected (`E104`).** Do not wrap files inside an extra parent folder.
-- Paths containing `..`, leading `/`, `\`, or escaping extraction root are rejected (`E105`).
+- Paths containing `..`, leading `/`, `\`, NUL bytes, or escaping extraction root are rejected (`E105`).
 - Duplicate entries after normalization are rejected (`E106`).
 
 ## 2. `manifest.json` Schema (Schema 1)
 
 Strict JSON decoding is enforced (`ignoreUnknownKeys = false`): **any unknown key in any object is rejected with `E202`.**
 
-### Complete Example
+### Complete Example (v1.1.0 slot textures)
 
 ```json
 {
   "schema": 1,
   "id": "event-horizon",
   "name": "Event Horizon",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Studio Name",
   "description": "Kerr black hole with a relativistic accretion disk.",
   "license": "CC-BY-4.0",
@@ -44,12 +46,10 @@ Strict JSON decoding is enforced (`ignoreUnknownKeys = false`): **any unknown ke
 
   "textures": [
     {
-      "uniform": "tPlasma",
-      "file": "textures/plasma.webp",
-      "colorSpace": "srgb",
+      "slot": 0,
+      "path": "assets/girl_open.webp",
       "filter": "linear",
-      "wrap": "repeat",
-      "mipmaps": true
+      "wrap": "clamp"
     }
   ],
 
@@ -87,13 +87,14 @@ Strict JSON decoding is enforced (`ignoreUnknownKeys = false`): **any unknown ke
 | `post.bloom.knee` | Finite float in `[0.0, 1.0]`. | `0.5` | `E205` |
 | `post.bloom.intensity` | Finite float in `[0.0, 4.0]`. | `0.5` | `E205` |
 | `post.bloom.radius` | Finite float in `[0.0, 1.0]` (upsample blend between mips). | `0.85` | `E205` |
-| `textures[]` | Array, ≤ 8 entries. Strictly `sampler2D` (no cubemaps). | `[]` | `E209` |
-| `textures[].uniform` | Required, unique, matches `^t[A-Z][A-Za-z0-9]{0,30}$`. | — | `E209` |
-| `textures[].file` | Required path directly under `textures/` (`.png` or `.webp`), must exist in archive. | — | `E209` |
-| `textures[].colorSpace` | **Required (no default):** `"srgb"` or `"linear"`. | — | `E209` |
+| `textures[]` (v1.1 slot) | Optional array, ≤ 4 entries. Bound as `uTex0`..`uTex3` (`sampler2D`) and `uTex0Size`..`uTex3Size` (`vec2`). Cannot mix slot and legacy schemas in one manifest. | `[]` | `E209` |
+| `textures[].slot` | Required unique integer in `0..3`. | — | `E209` |
+| `textures[].path` | Required path directly under `assets/` or `textures/` (`.png` or `.webp`), must exist in archive and pass traversal checks. | — | `E209` |
+| `textures[].colorSpace` | Optional in v1.1 slot mode: `"srgb"` or `"linear"`. | `"srgb"` | `E209` |
 | `textures[].filter` | `"linear"` or `"nearest"`. | `"linear"` | `E209` |
-| `textures[].wrap` | `"repeat"`, `"clamp"`, or `"mirror"`. | `"clamp"` | `E209` |
-| `textures[].mipmaps` | Boolean (generated on GPU at upload). | `true` | `E209` |
+| `textures[].wrap` | `"clamp"`, `"repeat"`, or `"mirror"`. | `"clamp"` | `E209` |
+| `textures[].mipmaps` | Optional boolean (generated on GPU at upload). Defaults to `false` for slot textures to save VRAM on mid-range GPUs. | `false` | `E209` |
+| `textures[]` (v1.0 legacy) | Backward-compatible array, ≤ 8 entries: required `uniform` (`^t[A-Z][A-Za-z0-9]{0,30}$`), `file` (`textures/<name>.png\|.webp`), required `colorSpace` (`"srgb"` \| `"linear"`), optional `filter` (`"linear"`), `wrap` (`"clamp"`), `mipmaps` (`true`). | `[]` | `E209` |
 | `params[]` | Array, ≤ 32 entries. | `[]` | `E206` |
 | `params[].id` | Required, unique, matches `^p[A-Z][A-Za-z0-9]{0,30}$`. | — | `E206` |
 | `params[].label` | Required non-blank string, 1–32 characters. | — | `E206` |
@@ -114,21 +115,27 @@ precision highp float;
 precision highp int;
 
 // ---- Vitro engine uniforms (declare only the ones you use) ----
-uniform float uTime;        // visible seconds, [0, 14400); wraps only while invisible
-uniform vec2  uResolution;  // scene buffer size in px (already tier-scaled)
-uniform vec2  uGyro;        // [-1,1]^2  x=yaw(right +), y=pitch(up +); recentered, sensitivity applied
-uniform float uScroll;      // [0,1]; 0.5 when unavailable/disabled/preview
-uniform float uLockState;   // 0 = locked/screen off … 1 = unlocked (eased over 0.8 s)
-uniform float uUnlockPulse; // 0→1→0 over 1.5 s on unlock, else 0
-uniform int   uQuality;     // 0 Battery, 1 Balanced, 2 Ultra (EFFECTIVE tier)
+uniform float uTime;         // visible seconds, [0, 14400); wraps only while invisible
+uniform float uScreenOnTime; // seconds since screen wake (ACTION_SCREEN_ON / visible after off), [0, 3600]
+uniform vec2  uResolution;   // scene buffer size in px (already tier-scaled)
+uniform vec2  uGyro;         // [-1,1]^2  x=yaw(right +), y=pitch(up +); recentered, sensitivity applied
+uniform vec2  uPhysics;      // [-1,1]^2  slightly overdamped spring-damper driven by gyro velocity
+uniform float uScroll;       // [0,1]; 0.5 when unavailable/disabled/preview
+uniform float uLockState;    // 0 = locked/screen off … 1 = unlocked (eased over 0.8 s)
+uniform float uUnlockPulse;  // 0→1→0 over 1.5 s on unlock, else 0
+uniform int   uQuality;      // 0 Battery, 1 Balanced, 2 Ultra (EFFECTIVE tier)
 
-// ---- Package params / textures: names must match manifest.json ----
+// ---- Optional v1.1 slot textures (declare only slots listed in manifest.json) ----
+// uniform sampler2D uTex0;     // slots 0..3
+// uniform vec2      uTex0Size; // pixel dimensions (w, h); (0, 0) when unbound
+
+// ---- Package params / legacy v1.0 textures: names must match manifest.json ----
 uniform float pDiskGlow;
-uniform vec3  pDiskTint;    // linear RGB
-uniform sampler2D tPlasma;
+uniform vec3  pDiskTint;     // linear RGB
+// uniform sampler2D tPlasma; // legacy v1.0 mode only
 
-in vec2 vUv;                // optional; [0,1]^2, origin bottom-left
-out vec4 fragColor;         // REQUIRED; rgb = linear HDR radiance >= 0; alpha ignored
+in vec2 vUv;                 // optional; [0,1]^2, origin bottom-left
+out vec4 fragColor;          // REQUIRED; rgb = linear HDR radiance >= 0; alpha ignored
 
 void main() { /* ... */ }
 ```
@@ -138,22 +145,25 @@ void main() { /* ... */ }
 1. First non-empty line must be exactly `#version 300 es` (`E301`). No duplicate `#version` (`E302`). **No `#extension`** directives (`E303`). Valid UTF-8, ≤ 128 KB (`E304`).
 2. Must compile and link against Vitro's fixed fullscreen-triangle vertex shader providing `out vec2 vUv` (`E401`, `E402`).
 3. Uniform reflection (`glGetActiveUniform` across **active** uniforms):
-   - Unknown `u*` engine uniform or wrong type → `E501`.
-   - `p*`/`t*` uniform missing from `manifest.json`, or any uniform without a valid `u*`/`p*`/`t*` prefix → `E502`.
+   - Unknown `u*` engine uniform or wrong type (`uTex0`..`uTex3` must be `sampler2D`; `uTex0Size`..`uTex3Size` must be `vec2`) → `E501`.
+   - `uTexN`/`uTexNSize` referencing an undeclared slot, `p*`/`t*` uniform missing from `manifest.json`, or any uniform without a valid `u*`/`p*`/`t*` prefix → `E502`.
    - Manifest parameter/texture GLSL type mismatch → `E503`.
-   - Declared parameter or texture unused in `scene.frag` → non-blocking warning **`W510`**.
+   - Declared `p*` parameter or legacy `t*` texture unused in `scene.frag` → non-blocking warning **`W510`**.
+   - **Slot-based `uTex0`..`uTex3` and `uTex0Size`..`uTex3Size` are always optional in shaders and never trigger `W510`.**
 4. Exactly one fragment output: `out vec4 fragColor;` bound to location 0 (`E504`).
 
-### Unlock Choreography
+### Unlock & Wake Choreography
 
-Vitro supplies only signals (`uLockState`, `uUnlockPulse`). Each package decides how (or whether) to respond to lock state and unlock pulses.
+Vitro supplies signals (`uLockState`, `uUnlockPulse`, `uScreenOnTime`, `uPhysics`). Each package decides how (or whether) to respond:
+- `uScreenOnTime` resets to `0.0` on `ACTION_SCREEN_ON` or when returning to visibility after screen-off, increments smoothly while visible, and clamps to `3600.0`. In Studio, **Simulate wake** resets `uScreenOnTime` to preview wake animations.
+- `uPhysics` runs a zero-allocation CPU-side spring-damper driven by gyroscope velocity (`deltaGyro / dt`), tuned slightly overdamped (`ζ = 1.10`) for natural settling without rubbery bounce, clamped to `[-1.0, 1.0]`.
 
 ## 4. Textures: `srgb` vs. `linear` & Equirectangular Seams
 
 ### Color Space & Decode Rules
 
-- **`srgb`**: Use for albedo, artwork, plasma, skyboxes, and color ramps authored in sRGB. Uploaded as sRGB so hardware sampling yields linear values.
-- **`linear`**: Use for data textures (noise, LUTs, normal/roughness/height maps, masks). Decoded with `inPreferredColorSpace = null`, `inScaled = false`, `inPremultiplied = false` so RGB channels stay untouched even when `alpha < 255`.
+- **`srgb`** (default for v1.1 slot textures): Use for albedo, artwork, plasma, skyboxes, and color ramps authored in sRGB. Uploaded as `GL_SRGB8_ALPHA8` so hardware sampling yields linear values.
+- **`linear`**: Use for data textures (noise, LUTs, normal/roughness/height maps, masks). Decoded with `inPreferredColorSpace = null`, `inScaled = false`, `inPremultiplied = false` so RGB channels stay untouched even when `alpha < 255`. Uploaded as `GL_RGBA8`.
 - Uploaded directly via `ByteBuffer` + `GLES30.glTexImage2D` (never `GLUtils.texImage2D`).
 - All textures are 8-bit per channel PNG or WebP (`E603`).
 
@@ -191,8 +201,9 @@ vec3 sampleEquirect(sampler2D tex, vec3 d) {
 | Per-entry compression ratio | ≤ 200 : 1 | `E107` |
 | `manifest.json` size | ≤ 64 KB, UTF-8 | `E203` |
 | `scene.frag` size | ≤ 128 KB, UTF-8 | `E304` |
-| Texture dimension | ≤ `min(4096, GL_MAX_TEXTURE_SIZE)` | `E601` |
-| Total decoded texture memory (with mips, ×4/3) | ≤ 96 MB | `E602` |
+| Texture dimension | ≤ `min(2048, GL_MAX_TEXTURE_SIZE)` | `E601` |
+| Texture file size (per asset) | ≤ 16 MB | `E602` |
+| Total decoded texture memory (with mips ×4/3 when enabled) | ≤ 64 MB | `E602` |
 | Texture format | PNG or WebP, 8-bit/channel | `E603` |
 | Trial render resolution & frames | `360 × 640` (after 64×64 warm-up), 12 frames | — |
 | Trial render median warning | `> 100 ms` (5× relaxed on software renderers) | `W711` |
@@ -222,25 +233,25 @@ If `preview.webp` is absent from the archive, Vitro captures the post-processed 
 | `E206` | `MANIFEST` | Error | Invalid `params[]` array, common field, or `float`/`color`/`bool` parameter definition. |
 | `E207` | `MANIFEST` | Error | Invalid `enum` parameter (`options` count/uniqueness/length or `default` not in `options`). |
 | `E208` | `MANIFEST` | Error | Invalid `presets[]` entry (count, name, unknown param ref, or invalid typed value). |
-| `E209` | `MANIFEST` | Error | Invalid `textures[]` entry (count, uniform regex/duplicate, missing/invalid file, `colorSpace`, `filter`, `wrap`, `mipmaps`). |
+| `E209` | `MANIFEST` | Error | Invalid `textures[]` entry (count, mixed slot/legacy schema, `slot` 0..3/duplicate, missing/unsafe `path`/`file`, `uniform`, `colorSpace`, `filter`, `wrap`, `mipmaps`). |
 | `E301` | `SOURCE` | Error | Empty `scene.frag` or first non-empty line is not exactly `#version 300 es`. |
 | `E302` | `SOURCE` | Error | Duplicate `#version` directive. |
 | `E303` | `SOURCE` | Error | Prohibited `#extension` directive. |
 | `E304` | `SOURCE` | Error | `scene.frag` exceeds 128 KB or is not valid UTF-8. |
 | `E401` | `COMPILE` | Error | GLSL vertex or fragment shader compilation failed (includes parsed line/excerpt). |
 | `E402` | `LINK` | Error | Shader program linking failed. |
-| `E501` | `REFLECT` | Error | Unknown `u*` engine uniform or wrong GLSL type. |
-| `E502` | `REFLECT` | Error | Undeclared `p*`/`t*` uniform or uniform without a valid `u*`/`p*`/`t*` prefix. |
+| `E501` | `REFLECT` | Error | Unknown `u*` engine uniform or wrong GLSL type (including `uScreenOnTime`, `uPhysics`, `uTex0`..`uTex3`, `uTex0Size`..`uTex3Size`). |
+| `E502` | `REFLECT` | Error | Undeclared `uTexN`/`uTexNSize` slot, undeclared `p*`/`t*` uniform, or uniform without a valid `u*`/`p*`/`t*` prefix. |
 | `E503` | `REFLECT` | Error | Active `p*`/`t*` uniform GLSL type does not match `manifest.json`. |
 | `E504` | `REFLECT` | Error | Fragment output must be exactly one `out vec4 fragColor;` bound to location 0. |
-| `E601` | `TEXTURE` | Error | Texture dimensions exceed `min(4096, GL_MAX_TEXTURE_SIZE)`. |
-| `E602` | `TEXTURE` | Error | Total decoded texture memory (with mips, ×4/3) exceeds 96 MB. |
-| `E603` | `TEXTURE` | Error | Texture file missing, invalid PNG/WebP, non-8-bit/channel, invalid dimensions, or decode failure. |
+| `E601` | `TEXTURE` | Error | Texture dimensions exceed `min(2048, GL_MAX_TEXTURE_SIZE)`. |
+| `E602` | `TEXTURE` | Error | Texture file exceeds 16 MB or total decoded texture memory (with mips ×4/3 when enabled) exceeds 64 MB. |
+| `E603` | `TEXTURE` | Error | Texture file missing, unsafe path, invalid PNG/WebP, non-8-bit/channel, invalid dimensions, or decode failure. |
 | `E700` | `TRIAL` | Error | Unexpected import error or atomic package replace failure. |
 | `E701` | `TRIAL` | Error | Archive hash previously crashed the GPU driver (`state/validating.json` sentinel). |
 | `E702` | `TRIAL` | Error | GL validation context init failure, interruption, or trial render setup failure. |
 | `E712` | `TRIAL` | Error | Trial render single frame exceeded `maxSingleFrameMs` (default 1000 ms; 5× relaxed on software renderers). |
-| `W510` | `REFLECT` | Warning | Declared parameter or texture is unused in `scene.frag` (import allowed). |
+| `W510` | `REFLECT` | Warning | Declared parameter or legacy `t*` texture is unused in `scene.frag` (import allowed; never emitted for `uTex0`..`uTex3`). |
 | `W711` | `TRIAL` | Warning | Trial render median frame time exceeded `warnMedianMs` (default 100 ms; 5× relaxed on software renderers; import allowed). |
 
 ## 7. Reference Sample (`samples/hello-vitro/`)

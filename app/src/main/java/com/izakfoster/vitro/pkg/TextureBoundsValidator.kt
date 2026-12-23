@@ -27,12 +27,39 @@ sealed interface TextureBoundsResult {
  * - `E603`: unsupported/corrupt image format or > 8-bit/channel PNG
  */
 object TextureBoundsValidator {
-    const val MAX_CONTRACT_TEXTURE_DIMENSION: Int = 4096
-    const val MAX_TOTAL_DECODED_BYTES: Long = 96L * 1024L * 1024L
+    const val MAX_CONTRACT_TEXTURE_DIMENSION: Int = 2048
+    const val MAX_TEXTURE_FILE_BYTES: Long = 16L * 1024L * 1024L
+    const val MAX_TOTAL_DECODED_BYTES: Long = 64L * 1024L * 1024L
 
     private val PNG_SIGNATURE = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
     )
+
+    /**
+     * Resolves [relativePath] safely beneath [packageDir], rejecting absolute paths, backslashes,
+     * NUL bytes, `.`/`..`/empty segments, and any canonical escape outside [packageDir].
+     */
+    fun resolveSafeTextureFile(packageDir: File, relativePath: String): File? {
+        if (relativePath.isEmpty()) return null
+        if (relativePath.indexOf('\u0000') >= 0) return null
+        if (relativePath.startsWith("/")) return null
+        if (relativePath.indexOf('\\') >= 0) return null
+        val segments = relativePath.split('/')
+        for (segment in segments) {
+            if (segment.isEmpty() || segment == "." || segment == "..") return null
+        }
+        return try {
+            val canonicalRoot = packageDir.canonicalFile
+            val candidate = File(canonicalRoot, relativePath).canonicalFile
+            if (!candidate.path.startsWith(canonicalRoot.path + File.separator)) {
+                null
+            } else {
+                candidate
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun validate(
         textures: List<TextureSpec>,
@@ -43,14 +70,33 @@ object TextureBoundsValidator {
         var totalBytes = 0L
 
         for (tex in textures) {
-            val file = File(packageDir, tex.file)
+            val relPath = tex.resolvedPath
+            val file = resolveSafeTextureFile(packageDir, relPath)
+                ?: return TextureBoundsResult.Invalid(
+                    ImportError(
+                        code = "E603",
+                        stage = Stage.TEXTURE,
+                        message = "Unsafe texture path '$relPath'.",
+                        file = relPath,
+                    ),
+                )
             if (!file.isFile) {
                 return TextureBoundsResult.Invalid(
                     ImportError(
                         code = "E603",
                         stage = Stage.TEXTURE,
-                        message = "Texture file '${tex.file}' is missing.",
-                        file = tex.file,
+                        message = "Texture file '$relPath' is missing.",
+                        file = relPath,
+                    ),
+                )
+            }
+            if (file.length() > MAX_TEXTURE_FILE_BYTES) {
+                return TextureBoundsResult.Invalid(
+                    ImportError(
+                        code = "E602",
+                        stage = Stage.TEXTURE,
+                        message = "Texture file '$relPath' exceeds the 16 MB per-file limit.",
+                        file = relPath,
                     ),
                 )
             }
@@ -60,8 +106,8 @@ object TextureBoundsValidator {
                     ImportError(
                         code = "E603",
                         stage = Stage.TEXTURE,
-                        message = "Texture '${tex.file}' is not a valid PNG or WebP image.",
-                        file = tex.file,
+                        message = "Texture '$relPath' is not a valid PNG or WebP image.",
+                        file = relPath,
                     ),
                 )
 
@@ -70,8 +116,8 @@ object TextureBoundsValidator {
                     ImportError(
                         code = "E603",
                         stage = Stage.TEXTURE,
-                        message = "Texture '${tex.file}' uses ${header.bitDepth}-bit channels; only 8-bit/channel PNG/WebP is supported.",
-                        file = tex.file,
+                        message = "Texture '$relPath' uses ${header.bitDepth}-bit channels; only 8-bit/channel PNG/WebP is supported.",
+                        file = relPath,
                     ),
                 )
             }
@@ -81,8 +127,8 @@ object TextureBoundsValidator {
                     ImportError(
                         code = "E603",
                         stage = Stage.TEXTURE,
-                        message = "Texture '${tex.file}' has invalid dimensions (${header.width}x${header.height}).",
-                        file = tex.file,
+                        message = "Texture '$relPath' has invalid dimensions (${header.width}x${header.height}).",
+                        file = relPath,
                     ),
                 )
             }
@@ -92,14 +138,14 @@ object TextureBoundsValidator {
                     ImportError(
                         code = "E601",
                         stage = Stage.TEXTURE,
-                        message = "Texture '${tex.file}' (${header.width}x${header.height}) exceeds maximum allowed dimension ($effectiveMaxDim px).",
-                        file = tex.file,
+                        message = "Texture '$relPath' (${header.width}x${header.height}) exceeds maximum allowed dimension ($effectiveMaxDim px).",
+                        file = relPath,
                     ),
                 )
             }
 
             val baseBytes = header.width.toLong() * header.height.toLong() * 4L
-            val estimatedBytes = if (tex.mipmaps) {
+            val estimatedBytes = if (tex.resolvedMipmaps) {
                 (baseBytes * 4L + 2L) / 3L
             } else {
                 baseBytes
@@ -110,8 +156,8 @@ object TextureBoundsValidator {
                     ImportError(
                         code = "E602",
                         stage = Stage.TEXTURE,
-                        message = "Total decoded texture memory exceeds the 96 MB budget at '${tex.file}'.",
-                        file = tex.file,
+                        message = "Total decoded texture memory exceeds the 64 MB budget at '$relPath'.",
+                        file = relPath,
                     ),
                 )
             }

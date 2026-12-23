@@ -11,6 +11,9 @@ data class UniformInputs(
     val scroll: Float = 0.5f,
     val lockState: Float = 1f,
     val unlockPulse: Float = 0f,
+    val screenOnTime: Float = 0f,
+    val physicsX: Float = 0f,
+    val physicsY: Float = 0f,
 ) {
     companion object {
         val Neutral = UniformInputs()

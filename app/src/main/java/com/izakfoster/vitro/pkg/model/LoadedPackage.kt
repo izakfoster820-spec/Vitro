@@ -61,13 +61,26 @@ enum class TextureWrap {
 
 @Serializable
 data class TextureSpec(
-    val uniform: String,
-    val file: String,
-    val colorSpace: TextureColorSpace,
+    val uniform: String? = null,
+    val file: String? = null,
+    val slot: Int? = null,
+    val path: String? = null,
+    val colorSpace: TextureColorSpace = TextureColorSpace.SRGB,
     val filter: TextureFilter = TextureFilter.LINEAR,
     val wrap: TextureWrap = TextureWrap.CLAMP,
-    val mipmaps: Boolean = true,
-)
+    val mipmaps: Boolean? = null,
+) {
+    val isSlotBased: Boolean get() = slot != null
+    val resolvedUniform: String
+        get() = slot?.let { "uTex$it" }
+            ?: requireNotNull(uniform) { "TextureSpec requires either slot or uniform" }
+    val resolvedSizeUniform: String?
+        get() = slot?.let { "uTex${it}Size" }
+    val resolvedPath: String
+        get() = path ?: requireNotNull(file) { "TextureSpec requires either path or file" }
+    val resolvedMipmaps: Boolean
+        get() = mipmaps ?: !isSlotBased
+}
 
 data class LoadedTexture(
     val spec: TextureSpec,

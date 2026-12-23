@@ -18,6 +18,11 @@ class SceneProgram private constructor(
     private val uLockState = program.uniformLocation("uLockState")
     private val uUnlockPulse = program.uniformLocation("uUnlockPulse")
     private val uQuality = program.uniformLocation("uQuality")
+    private val uScreenOnTime = program.uniformLocation("uScreenOnTime")
+    private val uPhysics = program.uniformLocation("uPhysics")
+    private val uTexLocs = IntArray(4) { i -> program.uniformLocation("uTex$i") }
+    private val uTexSizeLocs = IntArray(4) { i -> program.uniformLocation("uTex${i}Size") }
+    private val boundSlotsScratch = BooleanArray(4)
 
     fun activeUniforms(): List<UniformInfo> = program.activeUniforms()
 
@@ -38,6 +43,8 @@ class SceneProgram private constructor(
         program.setFloat(uLockState, inputs.lockState)
         program.setFloat(uUnlockPulse, inputs.unlockPulse)
         program.setInt(uQuality, quality)
+        program.setFloat(uScreenOnTime, inputs.screenOnTime)
+        program.setVec2(uPhysics, inputs.physicsX, inputs.physicsY)
 
         for ((name, value) in paramValues) {
             val loc = program.uniformLocation(name)
@@ -50,13 +57,37 @@ class SceneProgram private constructor(
             }
         }
 
+        boundSlotsScratch.fill(false)
         for (unit in textures.indices) {
             val tex = textures[unit]
-            val loc = program.uniformLocation(tex.uniform)
-            if (loc < 0) continue
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex.textureId)
-            program.setInt(loc, unit)
+            val slot = tex.slot
+            if (slot != null && slot in 0..3) {
+                boundSlotsScratch[slot] = true
+                val texLoc = uTexLocs[slot]
+                if (texLoc >= 0) {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + slot)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex.textureId)
+                    program.setInt(texLoc, slot)
+                }
+                val sizeLoc = uTexSizeLocs[slot]
+                if (sizeLoc >= 0) {
+                    program.setVec2(sizeLoc, tex.width.toFloat(), tex.height.toFloat())
+                }
+            } else {
+                val loc = program.uniformLocation(tex.uniform)
+                if (loc < 0) continue
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex.textureId)
+                program.setInt(loc, unit)
+            }
+        }
+        for (slot in 0..3) {
+            if (!boundSlotsScratch[slot]) {
+                val sizeLoc = uTexSizeLocs[slot]
+                if (sizeLoc >= 0) {
+                    program.setVec2(sizeLoc, 0f, 0f)
+                }
+            }
         }
     }
 

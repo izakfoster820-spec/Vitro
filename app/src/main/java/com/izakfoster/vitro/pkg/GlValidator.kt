@@ -242,11 +242,23 @@ class GlValidator(
                 is TextureBoundsResult.Invalid -> return ShaderValidationOutcome.Invalid(bounds.error)
             }
 
-            val loadedTextures = manifest.textures.map { spec ->
-                LoadedTexture(spec = spec, absolutePath = File(stagingDir, spec.file).absolutePath)
+            val loadedTextures = ArrayList<LoadedTexture>(manifest.textures.size)
+            for (spec in manifest.textures) {
+                val relPath = spec.resolvedPath
+                val resolvedFile = TextureBoundsValidator.resolveSafeTextureFile(stagingDir, relPath)
+                    ?: return ShaderValidationOutcome.Invalid(
+                        ImportError(
+                            code = "E603",
+                            stage = Stage.TEXTURE,
+                            message = "Unsafe texture path '$relPath'.",
+                            file = relPath,
+                        ),
+                    )
+                loadedTextures.add(LoadedTexture(spec = spec, absolutePath = resolvedFile.absolutePath))
             }
             val decodedTextures = ArrayList<DecodedTexture>(loadedTextures.size)
             for (loadedTex in loadedTextures) {
+                val relPath = loadedTex.spec.resolvedPath
                 try {
                     decodedTextures.add(TextureLoader.decode(loadedTex, effectiveMaxDim))
                 } catch (t: Throwable) {
@@ -254,8 +266,8 @@ class GlValidator(
                         ImportError(
                             code = "E603",
                             stage = Stage.TEXTURE,
-                            message = "Failed to decode texture '${loadedTex.spec.file}': ${t.message ?: "invalid image"}.",
-                            file = loadedTex.spec.file,
+                            message = "Failed to decode texture '$relPath': ${t.message ?: "invalid image"}.",
+                            file = relPath,
                             rawLog = t.stackTraceToString(),
                         ),
                     )

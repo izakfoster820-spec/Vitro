@@ -290,4 +290,73 @@ class LockSignalTest {
         assertEquals(beforePoll.first, afterPoll.first, 1e-6f)
         assertEquals(beforePoll.second, afterPoll.second, 1e-6f)
     }
+
+    @Test
+    fun screenOnTimeResetsOnScreenOnAndVisibilityAfterOffAndClampsAtCeiling() {
+        val clock = FakeClock(1_000_000_000L)
+        val signal = LockSignal(clock, LockState.Off)
+        val out = FloatArray(3)
+
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(0f, out[2], 1e-6f)
+
+        // Screen turns on while hidden -> waits to start counting until visible, starting at 0.0.
+        signal.screenOn(keyguardLocked = true)
+        clock.advanceMs(5_000L)
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(0f, out[2], 1e-6f)
+
+        signal.visible(true)
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(0f, out[2], 1e-6f)
+
+        clock.advanceMs(2_500L)
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(2.5f, out[2], 1e-4f)
+
+        // Screen off resets to 0.0; returning to visibility after screen-off starts at 0.0.
+        signal.screenOff()
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(0f, out[2], 1e-6f)
+
+        signal.visible(false)
+        clock.advanceMs(10_000L)
+        signal.screenOn(keyguardLocked = false)
+        signal.visible(true)
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(0f, out[2], 1e-6f)
+
+        clock.advanceMs(1_500L)
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(1.5f, out[2], 1e-4f)
+
+        // App switch (hidden then visible while screen stayed on) pauses without resetting.
+        signal.visible(false)
+        clock.advanceMs(8_000L)
+        signal.visible(true)
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(1.5f, out[2], 1e-4f)
+
+        clock.advanceMs(500L)
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(2.0f, out[2], 1e-4f)
+
+        // ACTION_SCREEN_ON while already visible resets back to 0.0.
+        signal.screenOn(keyguardLocked = true)
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(0f, out[2], 1e-6f)
+
+        // Clamps strictly to 3600.0 ceiling.
+        clock.advanceMs(4_000_000L)
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(LockSignal.MAX_SCREEN_ON_TIME_SEC, out[2], 1e-4f)
+
+        // simulateWake resets uScreenOnTime to 0.0 without disturbing lock state or pulse.
+        signal.simulateWake()
+        signal.sampleAt(clock.monotonicNanos(), out)
+        assertEquals(0f, out[2], 1e-6f)
+        assertEquals(LockState.Locked, signal.currentState())
+        assertEquals(0f, out[0], 1e-6f)
+        assertEquals(0f, out[1], 1e-6f)
+    }
 }

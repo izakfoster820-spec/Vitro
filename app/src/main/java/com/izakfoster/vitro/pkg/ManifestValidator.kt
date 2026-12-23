@@ -33,12 +33,14 @@ sealed interface ManifestValidationResult {
 object ManifestValidator {
     const val SUPPORTED_SCHEMA: Int = 1
     const val MAX_MANIFEST_BYTES: Int = 64 * 1024
+    const val MAX_SLOT_TEXTURES: Int = 4
     const val MAX_TEXTURES: Int = 8
     const val MAX_PARAMS: Int = 32
     const val MAX_PRESETS: Int = 16
 
     private val TEXTURE_UNIFORM_REGEX = Regex("^t[A-Z][A-Za-z0-9]{0,30}$")
     private val TEXTURE_FILE_REGEX = Regex("^textures/[a-z0-9_-]{1,48}\\.(png|webp)$")
+    private val SLOT_TEXTURE_PATH_REGEX = Regex("^(assets|textures)/[a-z0-9_-]{1,48}\\.(png|webp)$")
     private val PARAM_ID_REGEX = Regex("^p[A-Z][A-Za-z0-9]{0,30}$")
 
     private val ROOT_KEYS = setOf(
@@ -47,7 +49,8 @@ object ManifestValidator {
     )
     private val POST_KEYS = setOf("exposure", "tonemap", "bloom")
     private val BLOOM_KEYS = setOf("enabled", "threshold", "knee", "intensity", "radius")
-    private val TEXTURE_KEYS = setOf("uniform", "file", "colorSpace", "filter", "wrap", "mipmaps")
+    private val SLOT_TEXTURE_KEYS = setOf("slot", "path", "filter", "wrap", "colorSpace", "mipmaps")
+    private val LEGACY_TEXTURE_KEYS = setOf("uniform", "file", "colorSpace", "filter", "wrap", "mipmaps")
     private val FLOAT_PARAM_KEYS = setOf("id", "type", "label", "group", "default", "min", "max", "step")
     private val COLOR_PARAM_KEYS = setOf("id", "type", "label", "group", "default")
     private val BOOL_PARAM_KEYS = setOf("id", "type", "label", "group", "default")
@@ -229,57 +232,128 @@ object ManifestValidator {
         if (element == null) return null
         val arr = element as? JsonArray
             ?: return error("E209", "textures: must be a JSON array.", jsonPath = "textures")
-        if (arr.size > MAX_TEXTURES) {
-            return error("E209", "textures: maximum $MAX_TEXTURES textures allowed (found ${arr.size}).", jsonPath = "textures")
-        }
 
+        var mode: String? = null
+        val seenSlots = HashSet<Int>(arr.size)
         val seenUniforms = HashSet<String>(arr.size)
+
         for ((i, item) in arr.withIndex()) {
             val prefix = "textures[$i]"
             val obj = item as? JsonObject
                 ?: return error("E209", "$prefix: must be a JSON object.", jsonPath = prefix)
-            findUnknownKey(obj, TEXTURE_KEYS)?.let { key ->
-                return error("E202", "$prefix.$key: unknown key.", jsonPath = "$prefix.$key")
-            }
 
-            val uniform = StrictJsonPrimitives.asStringOrNull(obj["uniform"])
-                ?: return error("E209", "$prefix.uniform: required string is missing or invalid.", jsonPath = "$prefix.uniform")
-            if (!TEXTURE_UNIFORM_REGEX.matches(uniform)) {
-                return error("E209", "$prefix.uniform: '$uniform' must match ^t[A-Z][A-Za-z0-9]{0,30}\$.", jsonPath = "$prefix.uniform")
-            }
-            if (!seenUniforms.add(uniform)) {
-                return error("E209", "$prefix.uniform: duplicate texture uniform '$uniform'.", jsonPath = "$prefix.uniform")
-            }
-
-            val file = StrictJsonPrimitives.asStringOrNull(obj["file"])
-                ?: return error("E209", "$prefix.file: required string is missing or invalid.", jsonPath = "$prefix.file")
-            if (!TEXTURE_FILE_REGEX.matches(file)) {
-                return error("E209", "$prefix.file: '$file' must be a PNG or WebP directly under textures/.", jsonPath = "$prefix.file")
-            }
-            if (availableFiles != null && file !in availableFiles) {
-                return error("E209", "$prefix.file: referenced texture '$file' does not exist in archive.", jsonPath = "$prefix.file")
-            }
-
-            val colorSpace = StrictJsonPrimitives.asStringOrNull(obj["colorSpace"])
-            if (colorSpace == null || colorSpace !in COLOR_SPACE_VALUES) {
-                return error("E209", "$prefix.colorSpace: required 'srgb' or 'linear'.", jsonPath = "$prefix.colorSpace")
-            }
-
-            obj["filter"]?.let { flt ->
-                val v = StrictJsonPrimitives.asStringOrNull(flt)
-                if (v == null || v !in FILTER_VALUES) {
-                    return error("E209", "$prefix.filter: must be 'linear' or 'nearest'.", jsonPath = "$prefix.filter")
+            val itemMode = if ("slot" in obj || "path" in obj) "slot" else "legacy"
+            if (mode == null) {
+                mode = itemMode
+                val maxAllowed = if (mode == "slot") MAX_SLOT_TEXTURES else MAX_TEXTURES
+                if (arr.size > maxAllowed) {
+                    return error(
+                        "E209",
+                        "textures: maximum $maxAllowed textures allowed (found ${arr.size}).",
+                        jsonPath = "textures",
+                    )
                 }
+            } else if (mode != itemMode) {
+                return error(
+                    "E209",
+                    "$prefix: cannot mix slot-based (slot/path) and legacy (uniform/file) texture declarations in the same manifest.",
+                    jsonPath = prefix,
+                )
             }
-            obj["wrap"]?.let { wrap ->
-                val v = StrictJsonPrimitives.asStringOrNull(wrap)
-                if (v == null || v !in WRAP_VALUES) {
-                    return error("E209", "$prefix.wrap: must be 'repeat', 'clamp', or 'mirror'.", jsonPath = "$prefix.wrap")
+
+            if (itemMode == "slot") {
+                findUnknownKey(obj, SLOT_TEXTURE_KEYS)?.let { key ->
+                    return error("E202", "$prefix.$key: unknown key.", jsonPath = "$prefix.$key")
                 }
-            }
-            obj["mipmaps"]?.let { mips ->
-                if (StrictJsonPrimitives.asBooleanOrNull(mips) == null) {
-                    return error("E209", "$prefix.mipmaps: must be a boolean.", jsonPath = "$prefix.mipmaps")
+
+                val slot = StrictJsonPrimitives.asIntOrNull(obj["slot"])
+                    ?: return error("E209", "$prefix.slot: required integer slot (0..3) is missing or invalid.", jsonPath = "$prefix.slot")
+                if (slot !in 0 until MAX_SLOT_TEXTURES) {
+                    return error("E209", "$prefix.slot: slot $slot must be in 0..${MAX_SLOT_TEXTURES - 1}.", jsonPath = "$prefix.slot")
+                }
+                if (!seenSlots.add(slot)) {
+                    return error("E209", "$prefix.slot: duplicate texture slot $slot.", jsonPath = "$prefix.slot")
+                }
+
+                val path = StrictJsonPrimitives.asStringOrNull(obj["path"])
+                    ?: return error("E209", "$prefix.path: required string is missing or invalid.", jsonPath = "$prefix.path")
+                if (path.contains("..") || path.contains('\\') || path.indexOf('\u0000') >= 0 || path.startsWith("/")) {
+                    return error("E209", "$prefix.path: unsafe texture path '$path'.", jsonPath = "$prefix.path")
+                }
+                if (!SLOT_TEXTURE_PATH_REGEX.matches(path)) {
+                    return error("E209", "$prefix.path: '$path' must be a PNG or WebP directly under assets/ or textures/.", jsonPath = "$prefix.path")
+                }
+                if (availableFiles != null && path !in availableFiles) {
+                    return error("E209", "$prefix.path: referenced texture '$path' does not exist in archive.", jsonPath = "$prefix.path")
+                }
+
+                obj["colorSpace"]?.let { cs ->
+                    val v = StrictJsonPrimitives.asStringOrNull(cs)
+                    if (v == null || v !in COLOR_SPACE_VALUES) {
+                        return error("E209", "$prefix.colorSpace: must be 'srgb' or 'linear'.", jsonPath = "$prefix.colorSpace")
+                    }
+                }
+                obj["filter"]?.let { flt ->
+                    val v = StrictJsonPrimitives.asStringOrNull(flt)
+                    if (v == null || v !in FILTER_VALUES) {
+                        return error("E209", "$prefix.filter: must be 'linear' or 'nearest'.", jsonPath = "$prefix.filter")
+                    }
+                }
+                obj["wrap"]?.let { wrap ->
+                    val v = StrictJsonPrimitives.asStringOrNull(wrap)
+                    if (v == null || v !in WRAP_VALUES) {
+                        return error("E209", "$prefix.wrap: must be 'repeat', 'clamp', or 'mirror'.", jsonPath = "$prefix.wrap")
+                    }
+                }
+                obj["mipmaps"]?.let { mips ->
+                    if (StrictJsonPrimitives.asBooleanOrNull(mips) == null) {
+                        return error("E209", "$prefix.mipmaps: must be a boolean.", jsonPath = "$prefix.mipmaps")
+                    }
+                }
+            } else {
+                findUnknownKey(obj, LEGACY_TEXTURE_KEYS)?.let { key ->
+                    return error("E202", "$prefix.$key: unknown key.", jsonPath = "$prefix.$key")
+                }
+
+                val uniform = StrictJsonPrimitives.asStringOrNull(obj["uniform"])
+                    ?: return error("E209", "$prefix.uniform: required string is missing or invalid.", jsonPath = "$prefix.uniform")
+                if (!TEXTURE_UNIFORM_REGEX.matches(uniform)) {
+                    return error("E209", "$prefix.uniform: '$uniform' must match ^t[A-Z][A-Za-z0-9]{0,30}\$.", jsonPath = "$prefix.uniform")
+                }
+                if (!seenUniforms.add(uniform)) {
+                    return error("E209", "$prefix.uniform: duplicate texture uniform '$uniform'.", jsonPath = "$prefix.uniform")
+                }
+
+                val file = StrictJsonPrimitives.asStringOrNull(obj["file"])
+                    ?: return error("E209", "$prefix.file: required string is missing or invalid.", jsonPath = "$prefix.file")
+                if (!TEXTURE_FILE_REGEX.matches(file)) {
+                    return error("E209", "$prefix.file: '$file' must be a PNG or WebP directly under textures/.", jsonPath = "$prefix.file")
+                }
+                if (availableFiles != null && file !in availableFiles) {
+                    return error("E209", "$prefix.file: referenced texture '$file' does not exist in archive.", jsonPath = "$prefix.file")
+                }
+
+                val colorSpace = StrictJsonPrimitives.asStringOrNull(obj["colorSpace"])
+                if (colorSpace == null || colorSpace !in COLOR_SPACE_VALUES) {
+                    return error("E209", "$prefix.colorSpace: required 'srgb' or 'linear'.", jsonPath = "$prefix.colorSpace")
+                }
+
+                obj["filter"]?.let { flt ->
+                    val v = StrictJsonPrimitives.asStringOrNull(flt)
+                    if (v == null || v !in FILTER_VALUES) {
+                        return error("E209", "$prefix.filter: must be 'linear' or 'nearest'.", jsonPath = "$prefix.filter")
+                    }
+                }
+                obj["wrap"]?.let { wrap ->
+                    val v = StrictJsonPrimitives.asStringOrNull(wrap)
+                    if (v == null || v !in WRAP_VALUES) {
+                        return error("E209", "$prefix.wrap: must be 'repeat', 'clamp', or 'mirror'.", jsonPath = "$prefix.wrap")
+                    }
+                }
+                obj["mipmaps"]?.let { mips ->
+                    if (StrictJsonPrimitives.asBooleanOrNull(mips) == null) {
+                        return error("E209", "$prefix.mipmaps: must be a boolean.", jsonPath = "$prefix.mipmaps")
+                    }
                 }
             }
         }

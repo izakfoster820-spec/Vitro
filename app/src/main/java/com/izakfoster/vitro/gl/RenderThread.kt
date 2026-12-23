@@ -8,6 +8,7 @@ import android.view.Choreographer
 import android.view.Surface
 import com.izakfoster.vitro.core.Clock
 import com.izakfoster.vitro.core.SystemClock
+import com.izakfoster.vitro.pkg.TextureBoundsValidator
 import com.izakfoster.vitro.pkg.model.LoadedPackage
 import com.izakfoster.vitro.pkg.model.ParamValue
 import com.izakfoster.vitro.pkg.model.PostSpec
@@ -415,7 +416,10 @@ class RenderThread(
                 loadPackageOnGlThread(targetPkg, preDecoded = null)
                 appliedConfigRevision = cfg.configRevision
             } else {
-                val maxTexSize = glCaps?.maxTextureSize ?: 4096
+                val maxTexSize = minOf(
+                    TextureBoundsValidator.MAX_CONTRACT_TEXTURE_DIMENSION,
+                    glCaps?.maxTextureSize ?: TextureBoundsValidator.MAX_CONTRACT_TEXTURE_DIMENSION,
+                )
                 decodeExecutor.execute {
                     try {
                         val decoded = targetPkg.textures.map { tex ->

@@ -24,6 +24,7 @@ data class UploadedTexture(
     val textureId: Int,
     val width: Int,
     val height: Int,
+    val slot: Int? = null,
 )
 
 /**
@@ -34,6 +35,7 @@ data class UploadedTexture(
 object TextureLoader {
 
     fun decode(loaded: LoadedTexture, maxTextureSize: Int): DecodedTexture {
+        val relPath = loaded.spec.resolvedPath
         val bounds = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
@@ -41,10 +43,10 @@ object TextureLoader {
         val width = bounds.outWidth
         val height = bounds.outHeight
         require(width > 0 && height > 0) {
-            "Failed to decode texture bounds: ${loaded.spec.file}"
+            "Failed to decode texture bounds: $relPath"
         }
         require(width <= maxTextureSize && height <= maxTextureSize) {
-            "Texture ${loaded.spec.file} (${width}x${height}) exceeds GL_MAX_TEXTURE_SIZE ($maxTextureSize)"
+            "Texture $relPath (${width}x${height}) exceeds GL_MAX_TEXTURE_SIZE ($maxTextureSize)"
         }
 
         val decodeOptions = BitmapFactory.Options().apply {
@@ -58,11 +60,11 @@ object TextureLoader {
         }
 
         val bitmap = BitmapFactory.decodeFile(loaded.absolutePath, decodeOptions)
-            ?: throw IllegalArgumentException("Failed to decode texture bitmap: ${loaded.spec.file}")
+            ?: throw IllegalArgumentException("Failed to decode texture bitmap: $relPath")
 
         try {
             require(bitmap.config == Bitmap.Config.ARGB_8888) {
-                "Unsupported bitmap config ${bitmap.config} for ${loaded.spec.file}"
+                "Unsupported bitmap config ${bitmap.config} for $relPath"
             }
             val buffer = ByteBuffer.allocateDirect(bitmap.byteCount)
                 .order(ByteOrder.nativeOrder())
@@ -85,6 +87,7 @@ object TextureLoader {
         val texId = texIds[0]
         check(texId != 0) { "glGenTextures returned 0" }
 
+        val useMipmaps = decoded.spec.resolvedMipmaps
         val internalFormat = when (decoded.spec.colorSpace) {
             TextureColorSpace.SRGB -> GLES30.GL_SRGB8_ALPHA8
             TextureColorSpace.LINEAR -> GLES30.GL_RGBA8
@@ -95,12 +98,12 @@ object TextureLoader {
             TextureWrap.MIRROR -> GLES30.GL_MIRRORED_REPEAT
         }
         val minFilter = when (decoded.spec.filter) {
-            TextureFilter.LINEAR -> if (decoded.spec.mipmaps) {
+            TextureFilter.LINEAR -> if (useMipmaps) {
                 GLES30.GL_LINEAR_MIPMAP_LINEAR
             } else {
                 GLES30.GL_LINEAR
             }
-            TextureFilter.NEAREST -> if (decoded.spec.mipmaps) {
+            TextureFilter.NEAREST -> if (useMipmaps) {
                 GLES30.GL_NEAREST_MIPMAP_NEAREST
             } else {
                 GLES30.GL_NEAREST
@@ -129,16 +132,17 @@ object TextureLoader {
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, wrapMode)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, minFilter)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, magFilter)
-        if (decoded.spec.mipmaps) {
+        if (useMipmaps) {
             GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
         }
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
 
         return UploadedTexture(
-            uniform = decoded.spec.uniform,
+            uniform = decoded.spec.resolvedUniform,
             textureId = texId,
             width = decoded.width,
             height = decoded.height,
+            slot = decoded.spec.slot,
         )
     }
 

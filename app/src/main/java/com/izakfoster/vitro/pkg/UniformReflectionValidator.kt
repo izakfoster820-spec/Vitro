@@ -59,6 +59,22 @@ object UniformReflectionValidator {
         "uLockState" to GlTypes.GL_FLOAT,
         "uUnlockPulse" to GlTypes.GL_FLOAT,
         "uQuality" to GlTypes.GL_INT,
+        "uScreenOnTime" to GlTypes.GL_FLOAT,
+        "uPhysics" to GlTypes.GL_FLOAT_VEC2,
+    )
+
+    val SLOT_TEXTURE_UNIFORMS: Map<String, Int> = mapOf(
+        "uTex0" to 0,
+        "uTex1" to 1,
+        "uTex2" to 2,
+        "uTex3" to 3,
+    )
+
+    val SLOT_TEXTURE_SIZE_UNIFORMS: Map<String, Int> = mapOf(
+        "uTex0Size" to 0,
+        "uTex1Size" to 1,
+        "uTex2Size" to 2,
+        "uTex3Size" to 3,
     )
 
     fun validate(
@@ -66,7 +82,10 @@ object UniformReflectionValidator {
         activeUniforms: List<ReflectedUniform>,
     ): ReflectionValidationResult {
         val paramsById = manifest.params.associateBy { it.id }
-        val texturesByUniform = manifest.textures.associateBy { it.uniform }
+        val declaredSlots = manifest.textures.mapNotNull { it.slot }.toHashSet()
+        val legacyTexturesByUniform = manifest.textures
+            .filter { !it.isSlotBased }
+            .associateBy { it.resolvedUniform }
         val activeNames = HashSet<String>(activeUniforms.size)
 
         for (uniform in activeUniforms) {
@@ -76,16 +95,52 @@ object UniformReflectionValidator {
 
             when {
                 baseName.startsWith("u") -> {
-                    val expected = ENGINE_UNIFORM_TYPES[baseName]
-                        ?: return invalid(
-                            "E501",
-                            "Unknown engine uniform '${uniform.name}'.",
-                        )
-                    if (isArray || uniform.glType != expected) {
-                        return invalid(
-                            "E501",
-                            "Engine uniform '${uniform.name}' must be ${GlTypes.displayName(expected)}, found ${GlTypes.displayName(uniform.glType)}.",
-                        )
+                    val texSlot = SLOT_TEXTURE_UNIFORMS[baseName]
+                    val texSizeSlot = SLOT_TEXTURE_SIZE_UNIFORMS[baseName]
+                    when {
+                        texSlot != null -> {
+                            if (isArray || uniform.glType != GlTypes.GL_SAMPLER_2D) {
+                                return invalid(
+                                    "E501",
+                                    "Engine uniform '${uniform.name}' must be sampler2D, found ${GlTypes.displayName(uniform.glType)}.",
+                                )
+                            }
+                            if (texSlot !in declaredSlots) {
+                                return invalid(
+                                    "E502",
+                                    "Texture uniform '$baseName' references undeclared texture slot $texSlot in manifest.json.",
+                                )
+                            }
+                        }
+
+                        texSizeSlot != null -> {
+                            if (isArray || uniform.glType != GlTypes.GL_FLOAT_VEC2) {
+                                return invalid(
+                                    "E501",
+                                    "Engine uniform '${uniform.name}' must be vec2, found ${GlTypes.displayName(uniform.glType)}.",
+                                )
+                            }
+                            if (texSizeSlot !in declaredSlots) {
+                                return invalid(
+                                    "E502",
+                                    "Texture size uniform '$baseName' references undeclared texture slot $texSizeSlot in manifest.json.",
+                                )
+                            }
+                        }
+
+                        else -> {
+                            val expected = ENGINE_UNIFORM_TYPES[baseName]
+                                ?: return invalid(
+                                    "E501",
+                                    "Unknown engine uniform '${uniform.name}'.",
+                                )
+                            if (isArray || uniform.glType != expected) {
+                                return invalid(
+                                    "E501",
+                                    "Engine uniform '${uniform.name}' must be ${GlTypes.displayName(expected)}, found ${GlTypes.displayName(uniform.glType)}.",
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -105,7 +160,7 @@ object UniformReflectionValidator {
                 }
 
                 baseName.startsWith("t") -> {
-                    if (!texturesByUniform.containsKey(baseName)) {
+                    if (!legacyTexturesByUniform.containsKey(baseName)) {
                         return invalid(
                             "E502",
                             "Texture uniform '${uniform.name}' is not declared in manifest.json textures.",
@@ -142,12 +197,14 @@ object UniformReflectionValidator {
             }
         }
         for (tex in manifest.textures) {
-            if (tex.uniform !in activeNames) {
+            if (tex.isSlotBased) continue
+            val uniformName = tex.resolvedUniform
+            if (uniformName !in activeNames) {
                 warnings.add(
                     ImportWarning(
                         code = "W510",
                         stage = Stage.REFLECT,
-                        message = "Declared texture '${tex.uniform}' is unused in scene.frag.",
+                        message = "Declared texture '$uniformName' is unused in scene.frag.",
                         file = "scene.frag",
                     ),
                 )

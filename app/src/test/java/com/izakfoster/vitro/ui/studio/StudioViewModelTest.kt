@@ -332,6 +332,35 @@ class StudioViewModelTest {
         }
     }
 
+    @Test
+    fun simulateWakeResetsScreenOnTimeAndPhysicsStaysBounded() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        advanceUntilIdle()
+        vm.onResumeChanged(true)
+
+        val sampler = checkNotNull(renderer.inputSampler)
+        val t0 = sampler.invoke(fakeClock.nowNanos)
+        assertEquals(0f, t0.screenOnTime, 1e-5f)
+        assertTrue(t0.physicsX in -1f..1f && t0.physicsY in -1f..1f)
+
+        fakeClock.advanceMs(3_200L)
+        val t1 = sampler.invoke(fakeClock.nowNanos)
+        assertEquals(3.2f, t1.screenOnTime, 1e-4f)
+
+        vm.simulateWake()
+        assertTrue(vm.uiState.value.isWakeSimulating)
+        val tReset = sampler.invoke(fakeClock.nowNanos)
+        assertEquals(0f, tReset.screenOnTime, 1e-5f)
+
+        fakeClock.advanceMs(500L)
+        val tAfter = sampler.invoke(fakeClock.nowNanos)
+        assertEquals(0.5f, tAfter.screenOnTime, 1e-4f)
+        assertTrue(tAfter.physicsX in -1f..1f && tAfter.physicsY in -1f..1f)
+
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isWakeSimulating)
+    }
+
     private class FakeClock(var nowNanos: Long = 1_000_000_000L) : Clock {
         var wallMs: Long = 1_766_357_100_000L
         override fun monotonicNanos(): Long = nowNanos

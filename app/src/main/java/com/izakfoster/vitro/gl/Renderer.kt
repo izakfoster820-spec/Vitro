@@ -3,6 +3,7 @@ package com.izakfoster.vitro.gl
 import android.opengl.GLES30
 import android.util.Log
 import com.izakfoster.vitro.BuildConfig
+import com.izakfoster.vitro.pkg.TextureBoundsValidator
 import com.izakfoster.vitro.pkg.model.LoadedPackage
 import com.izakfoster.vitro.pkg.model.ParamValue
 import com.izakfoster.vitro.pkg.model.PostSpec
@@ -117,8 +118,12 @@ class Renderer {
                     uploaded.add(TextureLoader.upload(decoded))
                 }
             } else {
+                val maxTexSize = minOf(
+                    TextureBoundsValidator.MAX_CONTRACT_TEXTURE_DIMENSION,
+                    caps.maxTextureSize,
+                )
                 for (tex in pkg.textures) {
-                    uploaded.add(TextureLoader.loadAndUpload(tex, caps.maxTextureSize))
+                    uploaded.add(TextureLoader.loadAndUpload(tex, maxTexSize))
                 }
             }
         } catch (t: Throwable) {
@@ -219,7 +224,8 @@ class Renderer {
         )
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
 
-        for (unit in scene.textures.indices) {
+        for (i in scene.textures.indices) {
+            val unit = scene.textures[i].slot ?: i
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         }
