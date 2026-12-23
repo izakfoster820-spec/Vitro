@@ -2,19 +2,19 @@
   "schema": 1,
   "id": "ink-horizon",
   "name": "Ink Horizon",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Vitro",
-  "description": "High-contrast monochrome manga ink black hole with a top-cropped event horizon, dry-brush accretion arc, steep jagged ink-splatter rift, rich 3D starfield, and a grounded foreground character with Live2D pupil gaze tracking, wake blink, and weighted hair physics.",
+  "description": "High-contrast sumi-e ink black hole with a graceful wrapping accretion flow, 3D anti-aliased starfield, cohesive gyroscope depth, and a grounded foreground character with pupil gaze tracking, wake blink, and weighted hair physics.",
   "license": "MIT",
   "post": {
     "exposure": 1.0,
     "tonemap": "aces",
     "bloom": {
       "enabled": true,
-      "threshold": 1.75,
-      "knee": 0.45,
-      "intensity": 0.44,
-      "radius": 0.80
+      "threshold": 1.35,
+      "knee": 0.50,
+      "intensity": 0.52,
+      "radius": 0.82
     }
   },
   "textures": [
@@ -57,14 +57,14 @@
       "type": "color",
       "label": "Star tint",
       "group": "Colors",
-      "default": "#E8EEFA"
+      "default": "#EEF2FA"
     },
     {
       "id": "pOuterPlasmaColor",
       "type": "color",
       "label": "Outer plasma",
       "group": "Colors",
-      "default": "#A6B0C0"
+      "default": "#9AA4B4"
     },
     {
       "id": "pInnerPlasmaColor",
@@ -133,8 +133,8 @@
     {
       "name": "Monochrome",
       "values": {
-        "pStarColor": "#E8EEFA",
-        "pOuterPlasmaColor": "#A6B0C0",
+        "pStarColor": "#EEF2FA",
+        "pOuterPlasmaColor": "#9AA4B4",
         "pInnerPlasmaColor": "#FFFFFF",
         "pBrightness": 1.0,
         "pRimGlow": 0.8,
@@ -147,9 +147,9 @@
     {
       "name": "VoidViolet",
       "values": {
-        "pStarColor": "#DCE6FF",
-        "pOuterPlasmaColor": "#6C54C4",
-        "pInnerPlasmaColor": "#E6DAFF",
+        "pStarColor": "#DCD6FF",
+        "pOuterPlasmaColor": "#6B38E8",
+        "pInnerPlasmaColor": "#C8A4FF",
         "pBrightness": 1.05,
         "pRimGlow": 0.95,
         "pCameraDistance": 9.0,
@@ -161,9 +161,9 @@
     {
       "name": "EclipseGold",
       "values": {
-        "pStarColor": "#F8F0E0",
-        "pOuterPlasmaColor": "#B87A34",
-        "pInnerPlasmaColor": "#FFF0CE",
+        "pStarColor": "#FFF0D8",
+        "pOuterPlasmaColor": "#D4781E",
+        "pInnerPlasmaColor": "#FFD98E",
         "pBrightness": 1.0,
         "pRimGlow": 0.9,
         "pCameraDistance": 9.2,
@@ -175,11 +175,11 @@
     {
       "name": "MidnightInk",
       "values": {
-        "pStarColor": "#B4C2D8",
-        "pOuterPlasmaColor": "#606B7E",
-        "pInnerPlasmaColor": "#CFD8E6",
-        "pBrightness": 0.65,
-        "pRimGlow": 0.55,
+        "pStarColor": "#B6C6DE",
+        "pOuterPlasmaColor": "#4E627E",
+        "pInnerPlasmaColor": "#C4D4EA",
+        "pBrightness": 0.72,
+        "pRimGlow": 0.58,
         "pCameraDistance": 9.8,
         "pMotionPreset": "Still",
         "pPhysicsStrength": 0.8,
