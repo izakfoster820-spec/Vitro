@@ -17,7 +17,7 @@ uniform int   uQuality;
 uniform sampler2D uTex0; // girl_open.webp   (1024x1024 sRGB RGBA)
 uniform sampler2D uTex1; // girl_closed.webp (1024x1024 sRGB RGBA)
 uniform sampler2D uTex2; // masks.webp       (512x512 linear RGBA: R=hair, G=blink/sclera, B=lens, A=rim)
-uniform sampler2D uTex3; // plasma_silk.webp (512x512 linear RGBA seamless: R=sharp silk, G=braid, B=warp, A=wisps)
+uniform sampler2D uTex3; // plasma_silk.webp (512x512 linear RGBA seamless: R=turbulent filaments, G=billowing plasma, B=warp, A=wisps)
 
 // ---- Package params ----
 uniform vec3  pStarColor;
@@ -70,9 +70,9 @@ vec3 plasmaPalette(float temp) {
     vec3 innerSafe = max(pInnerPlasmaColor, vec3(1e-4));
 
     vec3 deepOuter = pow(outerSafe, vec3(1.42)) * 0.72;
-    vec3 vividOuter = pow(outerSafe, vec3(1.06)) * 1.05;
-    vec3 midElectric = pow(mix(outerSafe, innerSafe, 0.50), vec3(1.58)) * 1.38;
-    vec3 brightSky = mix(midElectric, innerSafe, 0.65);
+    vec3 vividOuter = pow(outerSafe, vec3(1.06)) * 1.06;
+    vec3 midElectric = pow(mix(outerSafe, innerSafe, 0.50), vec3(1.56)) * 1.40;
+    vec3 brightSky = mix(midElectric, innerSafe, 0.64);
     vec3 hotCore = mix(innerSafe, vec3(1.0), 0.32);
 
     vec3 c0 = mix(deepOuter, vividOuter, smoothstep(0.0, 0.34, t));
@@ -185,7 +185,7 @@ float intersectPlane(vec3 ro, vec3 rd, vec3 p0, vec3 n) {
 
 // Seam-free polar angle in [0, 1) with branch cut rotated straight into the invisible upper-right dead zone
 float hiddenSeamAngle(vec2 pxy) {
-    // Rotate so dead zone direction (0.54, 0.84) maps to (-1, 0) where atan2 jumps -pi <-> +pi
+    // Rotate so upper-right dead zone direction (0.54, 0.84) maps to (-1, 0) where atan2 jumps -pi <-> +pi
     vec2 r = vec2(-0.54 * pxy.x - 0.84 * pxy.y, 0.84 * pxy.x - 0.54 * pxy.y);
     return atan(r.y, r.x) * INV_TAU + 0.5;
 }
@@ -321,7 +321,7 @@ void main() {
     }
 
     // =========================================================================
-    // STAGE 2: EXACT TOP-2/3 CROPPED CIRCULAR DOME & ANALYTIC 3D SILK LAYERS
+    // STAGE 2: HIGHER-CROPPED CIRCULAR DOME & ORGANIC ANALYTIC 3D PLASMA LAYERS
     //          (ZERO raymarch loops, <= 8 texture() fetches per background pixel)
     // =========================================================================
     // Isotropic screen-height space: y in [0, 1], x in [0, aspect] -> GUARANTEED true circle across all ratios
@@ -329,22 +329,20 @@ void main() {
     float lockedCalm = 1.0 - 0.14 * lockedAmt;
 
     // Aspect-safe radius R (in screen-height units) & horizontal center u_c
-    //   9:20 (0.45): R ~= 0.200, u_c ~= 0.640  (bottom dips to v = 0.867)
-    //   1:1  (1.02): R ~= 0.275, u_c ~= 0.660  (bottom dips to v = 0.817, FULL left+right arc hits top edge!)
-    //   16:10(1.60): R ~= 0.295, u_c ~= 0.640  (bottom dips to v = 0.803, FULL left+right arc hits top edge!)
+    // Cropped higher into the top edge (v_c = 1.0 + 0.46 * R) so a sleek dark circular arc peeks down cleanly
+    // across 9:20 portrait, 1:1 Studio Preview (1466x1440), and 16:10 tablet landscape!
     float t1 = smoothstep(0.45, 1.02, aspect);
     float t2 = smoothstep(1.02, 1.60, aspect);
-    float baseR = 0.200 + 0.075 * t1 + 0.020 * t2;
-    float uCenter = 0.640 + 0.020 * t1 - 0.020 * t2;
+    float baseR = 0.215 + 0.070 * t1 + 0.020 * t2;
+    float uCenter = 0.650 + 0.015 * t1 - 0.020 * t2;
 
     float camZoom = clamp(9.2 / max(pCameraDistance, 4.0), 0.72, 1.32)
                   * (1.0 + 0.04 * lockedAmt - 0.02 * pulseAmt);
     float coreScale = clamp(pCoreSize, 0.60, 1.45);
     float dScale = clamp(pDiskScale, 0.70, 1.55);
 
-    float rScreen = clamp(baseR * coreScale * camZoom, 0.11, 0.43);
-    // EXACT TOP-2/3 CROP LAW: v_c = 1.0 + R / 3.0 -> top ~67% cropped, bottom ~33% forms crisp circular dome!
-    float vCenter = 1.0 + rScreen * 0.333333;
+    float rScreen = clamp(baseR * coreScale * camZoom, 0.11, 0.44);
+    float vCenter = 1.0 + rScreen * 0.46;
     vec2 domeAnchor = vec2(uCenter * aspect, vCenter) - vec2(camPan.x * 0.11, camPan.y * 0.06);
 
     // Off-axis 3D orbital camera around stationary unit 3D sphere |P| = 1.0 at (0, 0, 0)
@@ -374,7 +372,7 @@ void main() {
     vec3 pClosest = ro + rd * tClosest;
     float rMin3D = length(pClosest);
 
-    // Razor-crisp ~1.1px anti-aliased circular silhouette (pure #000000 obsidian inside)
+    // Razor-crisp ~1.1px anti-aliased circular silhouette (pure #000000 obsidian inside, ZERO piercing spike!)
     float pxWorld = D / max(focalLen * res.y, 1.0);
     float hitHorizon = 1.0 - smoothstep(1.0 - 1.15 * pxWorld, 1.0 + 1.15 * pxWorld, rMin3D);
     float tHorizon = (discSph > 0.0) ? max(-bSph - sqrt(discSph), 0.0) : 1e6;
@@ -386,231 +384,239 @@ void main() {
     vec3 spaceCol = vec3(0.0003, 0.0004, 0.0007) * pBrightness
                   + sampleRichStars(starDir, starOcc, motionRate, minDim);
 
-    // ---- 2B. Fast Screen-Space Bounding Early-Out & Protected Bottom-Right Girl Sanctuary ----
-    vec2 girlHeadUv = charOrigin + vec2(0.50 * charW, 0.62 * charH);
-    vec2 girlRel = (vUv - girlHeadUv) / max(vec2(charW * 0.56, charH * 0.60), vec2(0.05));
-    float sanctuaryMask = smoothstep(0.92, 1.42, length(max(abs(girlRel) - vec2(0.14, 0.10), vec2(0.0))));
+    // ---- 2B. Tight Girl Silhouette Clearance (~80% Smaller Than v1.4.0!) & Fast Bounding Early-Out ----
+    // Head oval + shoulders rounded box directly in localUv (hair crown is at localUv.y ~= 0.972).
+    // Stops plasma cleanly ~0.015*charH outside hair, reaching full 1.0 by ~0.115*charH (no oversized black bubble!).
+    vec2 headDiff = localUv - vec2(0.495, 0.635);
+    float dHead = length(headDiff) - 0.345;
+    vec2 bodyDiff = abs(localUv - vec2(0.495, 0.27)) - vec2(0.365, 0.29);
+    float dBody = length(max(bodyDiff, vec2(0.0))) + min(max(bodyDiff.x, bodyDiff.y), 0.0);
+    float girlDist = min(dHead, dBody);
+    float sanctuaryMask = smoothstep(0.015, 0.115, girlDist);
 
-    // Conservative normalized bbox around dome + left sweeping stream (empty sky skips ALL uTex3 fetches!)
+    // Conservative normalized bbox around dome + sweeping down-left orbital arc (empty sky skips ALL uTex3 fetches!)
     vec2 qNorm = qH / max(rScreen, 1e-4);
-    float maxEnv = 1.0 + 1.45 * dScale;
+    float maxEnv = 1.0 + 1.85 * dScale;
     bool inEnv = (sanctuaryMask > 0.004)
-              && (qNorm.x > -maxEnv - 1.55 * dScale)
-              && (qNorm.x <  maxEnv + 0.35 * dScale)
-              && (qNorm.y > -maxEnv - 2.65 * dScale)
+              && (qNorm.x > -maxEnv - 2.45 * dScale)
+              && (qNorm.x <  maxEnv + 0.75 * dScale)
+              && (qNorm.y > -maxEnv - 3.15 * dScale)
               && (qNorm.y <  0.65);
 
     vec3 plasmaAccum = vec3(0.0);
     float plasmaOcc = 0.0;
 
     if (inEnv) {
-        float flowRing = mod(uTime * 0.032 * motionRate, 1.0);
-        float flowPlume = mod(uTime * 0.088 * motionRate, 1.0);
-        float flowCross = mod(uTime * 0.072 * motionRate, 1.0);
-        float invScale = 1.0 / max(dScale, 0.45);
+        float flowRing  = mod(uTime * 0.026 * motionRate, 1.0);
+        float flowSweep = mod(uTime * 0.048 * motionRate, 1.0);
+        float flowFront = mod(uTime * 0.038 * motionRate, 1.0);
+        float invScale  = 1.0 / max(dScale, 0.45);
 
-        // Shared lower-left tangential junction point & plume axis (anchored cleanly near ~7:30 o'clock)
-        vec2 pJ = vec2(-0.48, -0.88);
-        vec2 axisDown  = normalize(vec2(-0.22, -0.9755));
-        vec2 axisRight = vec2(-axisDown.y, axisDown.x);
+        // Concave sweeping orbital arc center & radius:
+        // Curves seamlessly from lower-right rim (+0.65, -0.82), hugs underneath the black dome (0.0, -1.14),
+        // and swoops gracefully down toward the bottom-left corner (-1.25, -2.80) -> ZERO straight stick or T-junction!
+        vec2 arcCenter = vec2(1.55, -3.55);
+        float arcBaseR = 2.86;
 
         // =====================================================================
-        // LAYER 1 (Back Depth z = -0.34, Balanced/Ultra): Outer Deep-Violet Halo
+        // LAYER 1 (Back Depth z = -0.36, Balanced/Ultra): Billowing Outer Turbulent Plasma Veil
         // =====================================================================
         vec3 backCol = vec3(0.0);
         float backAlpha = 0.0;
         if (uQuality >= 1) {
-            float t1p = intersectPlane(ro, rd, vec3(0.0, 0.0, -0.34), safeNorm(vec3(0.14, 0.18, 1.0)));
+            float t1p = intersectPlane(ro, rd, vec3(0.0, 0.0, -0.36), safeNorm(vec3(0.16, 0.22, 1.0)));
             if (t1p > 0.0 && t1p < tHorizon) {
                 vec3 P1 = ro + rd * t1p;
                 float r1 = length(P1.xy);
-                float ringW1 = 0.84 * dScale;
+                vec2 dir1 = P1.xy / max(r1, 1e-4);
+                float swBoost1 = exp(-pow(dot(dir1, normalize(vec2(-0.58, -0.81))) - 1.0, 2.0) * 3.0);
+                float ringW1 = (0.95 + 0.55 * swBoost1) * dScale;
                 float u1 = (r1 - 1.0) / max(ringW1, 1e-4);
-                if (u1 > 0.0 && u1 < 1.15) {
-                    vec2 dir1 = P1.xy / max(r1, 1e-4);
+                if (u1 > 0.0 && u1 < 1.25) {
                     float ang1 = hiddenSeamAngle(P1.xy);
+                    float sp1 = 0.20 * log(max(r1, 1.0));
                     float lower1 = smoothstep(0.45, -0.55, dir1.y);
-                    float urFade1 = 1.0 - smoothstep(0.32, 0.82, dot(dir1, vec2(0.54, 0.84)));
-                    vec4 s1 = texture(uTex3, vec2(u1 * 1.15, ang1 * 2.0 - flowRing * 0.65));
-                    float env1 = smoothstep(0.02, 0.25, u1) * (1.0 - smoothstep(0.55, 1.15, u1)) * urFade1 * (0.48 + 0.52 * lower1);
-                    float dens1 = (s1.a * 0.68 + s1.g * 0.32) * env1 * 0.84;
-                    backCol = plasmaPalette(0.14 + 0.18 * s1.g) * dens1;
-                    backAlpha = clamp(dens1 * 0.58, 0.0, 0.62);
+                    float urFade1 = 1.0 - smoothstep(0.32, 0.84, dot(dir1, vec2(0.54, 0.84)));
+                    vec4 s1 = texture(uTex3, vec2(u1 * 0.90, ang1 * 2.0 - sp1 - flowRing * 0.65));
+                    float env1 = smoothstep(0.04, 0.30, u1) * (1.0 - smoothstep(0.50, 1.22, u1))
+                               * urFade1 * (0.48 + 0.52 * lower1);
+                    float dens1 = (s1.a * 0.64 + s1.g * 0.44) * env1 * 0.92;
+                    backCol = plasmaPalette(0.12 + 0.22 * s1.g) * dens1;
+                    backAlpha = clamp(dens1 * 0.55, 0.0, 0.60);
                 }
             }
         }
 
         // =====================================================================
-        // LAYER 2 (Mid Depth z = +0.06): Wrapping Circular Silk Arc + Single Down-Left Stream
+        // LAYER 2 (Mid Depth z = +0.06): Thick Turbulent Wrapping Accretion Ring
+        //           + Continuous Concave Sweeping Orbital Plasma Arc Toward Bottom-Left
         // =====================================================================
         vec3 midCol = vec3(0.0);
         float midAlpha = 0.0;
-        float t2p = intersectPlane(ro, rd, vec3(0.0, 0.0, 0.06), safeNorm(vec3(0.14, 0.18, 1.0)));
+        float t2p = intersectPlane(ro, rd, vec3(0.0, 0.0, 0.06), safeNorm(vec3(0.16, 0.24, 1.0)));
         if (t2p > 0.0 && t2p < tHorizon) {
             vec3 P2 = ro + rd * t2p;
             float r2 = length(P2.xy);
             vec2 dir2 = P2.xy / max(r2, 1e-4);
+            float outsideCore = smoothstep(0.985, 1.045, r2);
 
-            // ---- 2A. Razor-Sharp Wrapping Circular Silk Arc (0.0000 polar seam) ----
-            float lowerW = smoothstep(0.48, -0.55, dir2.y);
-            float rightSweep = smoothstep(-0.25, 0.72, dir2.x) * smoothstep(0.50, -0.25, dir2.y);
-            float ringW2 = (0.46 + 0.18 * lowerW + 0.12 * rightSweep) * dScale;
+            // ---- 2A. Thick Swirling Gravitationally-Curved Wrapping Ring (0.0000 polar seam) ----
+            float lowerW = smoothstep(0.48, -0.56, dir2.y);
+            float rightSweep = smoothstep(-0.20, 0.72, dir2.x) * smoothstep(0.52, -0.22, dir2.y);
+            float swBell = exp(-pow(dot(dir2, normalize(vec2(-0.62, -0.78))) - 1.0, 2.0) * 2.8);
+            float ringW2 = (0.48 + 0.24 * lowerW + 0.14 * rightSweep + 0.36 * swBell) * dScale;
             float uRad = (r2 - 1.0) / max(ringW2, 1e-4);
 
             float arcDens = 0.0;
             float arcTemp = 0.0;
-            if (uRad > -0.02 && uRad < 1.18) {
+            if (uRad > -0.02 && uRad < 1.24) {
                 float ang2 = hiddenSeamAngle(P2.xy);
-                // Exact integer winding multipliers on seamless wrap:repeat uTex3 -> 0.0000 seam
-                vec4 st1 = texture(uTex3, vec2(uRad * 1.15, ang2 * 2.0 - flowRing));
-                float warp = (st1.b - 0.5) * 0.045;
-                vec4 st2 = texture(uTex3, vec2((uRad + warp) * 1.65 + 0.31, ang2 * 3.0 - flowRing * 1.35));
+                float spA = 0.24 * log(max(r2, 1.0));
 
-                float sharpFib = st1.r * 0.64 + st2.r * 0.36;
-                float braidFib = st1.g * 0.55 + st2.g * 0.45;
+                // Two-stage fluid domain warp using seamless periodic uTex3 (0 extra fetches, zero ruler lines!)
+                vec4 st1 = texture(uTex3, vec2(uRad * 0.88, ang2 * 2.0 - spA - flowRing));
+                float wRad = (st1.b - 0.5) * 0.24 + (st1.g - 0.5) * 0.10;
+                float wAng = (st1.b - 0.5) * 0.052;
+                vec4 st2 = texture(uTex3, vec2((uRad + wRad) * 1.38 + 0.29, (ang2 + wAng) * 3.0 - spA * 1.45 - flowRing * 1.32));
+
+                float fil = st1.r * 0.58 + st2.r * 0.42;
+                float cloud = st1.g * 0.52 + st2.g * 0.48;
+                float wisp = st1.a * 0.55 + st2.a * 0.45;
                 if (uQuality >= 2) {
-                    vec4 st3 = texture(uTex3, vec2((uRad - warp * 0.7) * 2.6 + 0.17, ang2 * 5.0 - flowRing * 1.85));
-                    sharpFib = sharpFib * 0.74 + st3.r * 0.26;
+                    vec4 st3 = texture(uTex3, vec2((uRad - wRad * 0.65) * 2.15 + 0.14, (ang2 - wAng) * 4.0 - spA * 1.9 - flowRing * 1.75));
+                    fil = fil * 0.72 + st3.r * 0.28;
+                    cloud = cloud * 0.78 + st3.g * 0.22;
                 }
 
-                // High-contrast dark troughs between glowing silk threads!
-                float fibers = clamp(sharpFib * 0.80 + braidFib * 0.36, 0.0, 1.28);
-                float urFade2 = 1.0 - smoothstep(0.34, 0.84, dot(dir2, vec2(0.54, 0.84)));
-                float inCut = smoothstep(-0.015, 0.032, uRad);
-                float outCut = 1.0 - smoothstep(0.58, 1.14, uRad);
-                float arcEnv = inCut * outCut * urFade2 * (0.78 + 0.48 * lowerW);
+                float uEff = uRad + (st1.b - 0.5) * 0.18 + (st2.g - 0.5) * 0.10;
+                float urFade2 = 1.0 - smoothstep(0.36, 0.86, dot(dir2, vec2(0.54, 0.84)));
+                float inCut = smoothstep(-0.015, 0.036, uRad);
+                float outCut = 1.0 - smoothstep(0.52, 1.18, uEff);
+                float arcEnv = inCut * outCut * urFade2 * (0.76 + 0.48 * lowerW + 0.16 * swBell);
 
-                float coreBand  = exp(-max(uRad, 0.0) * 7.2) * (0.58 + 0.68 * sharpFib) * (0.72 + 0.42 * lowerW);
-                float midBand   = smoothstep(0.01, 0.12, uRad) * exp(-pow((uRad - 0.28) / 0.28, 2.0)) * fibers;
-                float outerBand = smoothstep(0.18, 0.42, uRad) * exp(-pow((uRad - 0.64) / 0.34, 2.0)) * (st1.a * 0.48 + fibers * 0.68);
+                float turbMix = clamp(fil * 0.76 + cloud * 0.44, 0.0, 1.30);
+                float coreBand  = exp(-max(uRad, 0.0) * 6.2) * (0.56 + 0.74 * fil) * (0.76 + 0.38 * lowerW);
+                float midBand   = smoothstep(0.01, 0.14, uRad) * exp(-pow((uEff - 0.30) / 0.32, 2.0)) * turbMix;
+                float outerBand = smoothstep(0.18, 0.44, uEff) * exp(-pow((uEff - 0.68) / 0.38, 2.0)) * (wisp * 0.62 + cloud * 0.56 + fil * 0.28);
 
-                float dC = coreBand  * arcEnv * 1.38;
-                float dM = midBand   * arcEnv * 1.30;
-                float dO = outerBand * arcEnv * 1.24;
+                float dC = coreBand  * arcEnv * 1.40;
+                float dM = midBand   * arcEnv * 1.32;
+                float dO = outerBand * arcEnv * 1.22;
                 arcDens = dC + dM + dO;
                 if (arcDens > 1e-4) {
-                    arcTemp = (dC * 0.96 + dM * (0.54 + 0.28 * sharpFib) + dO * (0.14 + 0.18 * braidFib)) / arcDens;
+                    arcTemp = (dC * 0.96 + dM * (0.50 + 0.30 * fil) + dO * (0.14 + 0.22 * cloud)) / arcDens;
                 }
             }
 
-            // ---- 2B. SINGLE Sleek Gracefully Curved Down-Left Tapered Silk Stream (NO Double V!) ----
-            float plumeDens = 0.0;
-            float plumeTemp = 0.0;
-            vec2 relP = P2.xy - pJ;
-            float sP = dot(relP, axisDown);
-            float nP = dot(relP, axisRight);
-            float sMax = 2.75 * dScale;
-            if (sP > -0.45 * dScale && sP < sMax && nP > -0.95 * dScale && nP < 1.35 * dScale) {
-                float sPos = max(sP, 0.0);
-                float sNorm = clamp(sPos / max(sMax, 1e-4), 0.0, 1.0);
-                // Smooth graceful single curve sweeping softly down-left, staying completely inside 9:20 frame!
-                float nCurve = -0.055 * (sPos * sPos) * invScale;
-                float nRel = nP - nCurve;
+            // ---- 2B. Continuous Concave Sweeping Orbital Plasma Arc Toward Bottom-Left Corner ----
+            // Follows a single smooth gravitational curve from the lower-right rim, sweeping underneath
+            // the black sphere and arcing wide & organically down into the bottom-left quadrant!
+            float sweepDens = 0.0;
+            float sweepTemp = 0.0;
+            vec2 relA = P2.xy - arcCenter;
+            float rArc = length(relA);
+            // Smooth angular progress along the concave orbital arc (phi = 0 at top-right rim -> 1.0 toward bottom-left)
+            // Direction from arcCenter (+1.55, -3.55) to bottom of sphere (0, -1.14) is (-0.54, +0.84) [~123 deg],
+            // to bottom-left (-1.25, -2.80) is (-0.966, +0.258) [~165 deg],
+            // to lower-right rim (+0.75, -0.80) is (-0.28, +0.96) [~106 deg].
+            vec2 aDir = relA / max(rArc, 1e-4);
+            // Continuous monotonic arc coordinate via dot products (ZERO atan2 seam!)
+            float sArc = clamp((dot(aDir, vec2(-0.96, 0.28)) - 0.52) / 0.47, -0.35, 1.35);
+            // Radial width expands gracefully from tight rim hug into a broad billowing sweeping wake, then softens at tip
+            float bandIn  = mix(0.24, 0.48, smoothstep(0.0, 0.85, sArc)) * dScale;
+            float bandOut = mix(0.68, 1.05, smoothstep(0.0, 0.80, sArc)) * dScale;
+            float dArc = rArc - arcBaseR;
+            float uSw = (dArc >= 0.0) ? (dArc / max(bandOut, 1e-4)) : (dArc / max(bandIn, 1e-4));
 
-                // Lush concave right spillway fillet + sweeping shoulder pulling the lower arc smoothly into ONE stream
-                float rightSide = smoothstep(-0.06 * dScale, 0.28 * dScale, nRel);
-                float fillet = 0.62 * dScale * exp(-pow((sP - 0.12 * dScale) / max(0.46 * dScale, 0.18), 2.0)) * rightSide;
-                float leftShoulder = 0.14 * dScale * exp(-pow((sP - 0.18 * dScale) / max(0.55 * dScale, 0.22), 2.0)) * (1.0 - rightSide);
-                float halfW = mix(0.36, 0.065, smoothstep(0.0, 0.94, sNorm)) * dScale + fillet + leftShoulder;
-                float uPlume = nRel / max(halfW, 1e-4);
-                float absU = abs(uPlume);
+            if (outsideCore > 0.002 && sArc > -0.25 && sArc < 1.25 && uSw > -1.35 && uSw < 1.40) {
+                float spanStart = smoothstep(-0.22, 0.14, sArc);
+                float spanEnd   = 1.0 - smoothstep(0.42, 1.18, sArc);
+                float spanEnv   = spanStart * spanEnd * outsideCore;
 
-                if (absU < 1.35) {
-                    float spStart = smoothstep(-0.34 * dScale, 0.14 * dScale, sP);
-                    float spEnd = 1.0 - smoothstep(0.52, 1.0, sNorm);
-                    float spanEnv = spStart * spEnd;
+                // Seamless 2-stage turbulent domain-warped curved plasma flow along the sweeping orbital arc
+                float flowCoord = sArc * 1.45 * invScale;
+                vec4 pt1 = texture(uTex3, vec2(uSw * 0.44 + 0.52, flowCoord - flowSweep));
+                float wU = (pt1.b - 0.5) * 0.34 + (pt1.g - 0.5) * 0.14;
+                float wS = (pt1.b - 0.5) * 0.12;
+                vec4 pt2 = texture(uTex3, vec2((uSw * 0.70 + wU) + 0.19, (flowCoord * 1.55 + wS) - flowSweep * 1.36));
 
-                    vec4 pt1 = texture(uTex3, vec2(uPlume * 0.56 + 0.50, sP * 0.23 * invScale - flowPlume));
-                    vec4 pt2 = texture(uTex3, vec2(uPlume * 0.90 + 0.19 + (pt1.b - 0.5) * 0.055, sP * 0.36 * invScale - flowPlume * 1.42));
+                float uSwW = uSw + (pt1.b - 0.5) * 0.36 + (pt2.g - 0.5) * 0.20;
+                float pFil   = pt1.r * 0.56 + pt2.r * 0.44;
+                float pCloud = pt1.g * 0.50 + pt2.g * 0.50;
+                float pWisp  = pt1.a * 0.55 + pt2.a * 0.45;
 
-                    float pSharp = pt1.r * 0.64 + pt2.r * 0.36;
-                    float pBraid = pt1.g * 0.56 + pt2.g * 0.44;
-                    float pWisp  = pt1.a * 0.55 + pt2.a * 0.45;
-                    float pFib   = mix(pSharp * 0.80 + pBraid * 0.38, pWisp * 0.92 + pSharp * 0.42, smoothstep(0.48, 0.94, sNorm));
+                // Soft feathered outer & inner curved boundaries (billowing cosmic edge, zero hard ruler edges!)
+                float edgeEnv = (1.0 - smoothstep(0.28, 1.28, max(uSwW, 0.0)))
+                              * (1.0 - smoothstep(0.22, 1.15, max(-uSwW, 0.0)));
+                float tailMix = mix(pFil * 0.78 + pCloud * 0.46, pWisp * 0.90 + pCloud * 0.44, smoothstep(0.45, 1.05, sArc));
 
-                    // Single asymmetric luminous spine with subtle soft curve & rich royal-violet outer silk veil
-                    float edgeFade = 1.0 - smoothstep(0.42, 1.25, absU);
-                    float innerCore = exp(-pow((uPlume - 0.16) / 0.32, 2.0)) * (1.0 - smoothstep(0.24, 0.78, sNorm)) * (0.46 + 0.82 * pSharp);
-                    float midStream = exp(-pow(absU / 0.74, 2.0)) * pFib;
-                    float outerVeil = exp(-pow((uPlume + 0.18) / 1.00, 2.0)) * (pBraid * 0.56 + pWisp * 0.68);
+                // Inner bright turbulent spine curving smoothly off the lower rim + wide billowing outer veil
+                float innerBand = exp(-pow((uSwW + 0.06) / 0.36, 2.0)) * (1.0 - smoothstep(0.28, 0.88, sArc)) * (0.44 + 0.82 * pFil);
+                float midBand   = exp(-pow((uSwW - 0.18) / 0.66, 2.0)) * tailMix;
+                float outerVeil = exp(-pow((uSwW - 0.56) / 0.68, 2.0)) * (pWisp * 0.68 + pCloud * 0.50);
 
-                    float dpC = innerCore * spanEnv * 1.30;
-                    float dpM = midStream * spanEnv * 1.26;
-                    float dpO = outerVeil * spanEnv * 1.12;
-                    plumeDens = (dpC + dpM + dpO) * edgeFade;
-                    if (plumeDens > 1e-4) {
-                        plumeTemp = (dpC * 0.93 + dpM * (0.50 + 0.26 * pSharp) + dpO * (0.14 + 0.18 * pBraid)) / max(dpC + dpM + dpO, 1e-4);
-                    }
+                float dpC = innerBand * spanEnv * 1.18;
+                float dpM = midBand   * spanEnv * 1.32;
+                float dpO = outerVeil * spanEnv * 1.18;
+                sweepDens = (dpC + dpM + dpO) * edgeEnv;
+                if (sweepDens > 1e-4) {
+                    sweepTemp = (dpC * 0.90 + dpM * (0.46 + 0.30 * pFil) + dpO * (0.14 + 0.22 * pCloud)) / max(dpC + dpM + dpO, 1e-4);
                 }
             }
 
-            // Energy-conserving silky union of wrapping arc and single down-left plume
-            float mDens = max(arcDens, plumeDens) + 0.24 * min(arcDens, plumeDens);
+            // Seamless organic union of wrapping accretion ring & concave sweeping down-left arc
+            float mDens = max(arcDens, sweepDens) + 0.30 * min(arcDens, sweepDens);
             if (mDens > 1e-4) {
-                float mTemp = (arcDens * arcTemp + plumeDens * plumeTemp) / max(arcDens + plumeDens, 1e-4);
-                float tempGain = mix(0.70, 1.72, pow(mTemp, 1.55));
-                midCol = plasmaPalette(mTemp) * mDens * tempGain * 0.90;
-                midAlpha = clamp(mDens * 0.80, 0.0, 0.94);
+                float mTemp = (arcDens * arcTemp + sweepDens * sweepTemp) / max(arcDens + sweepDens, 1e-4);
+                float tempGain = mix(0.70, 1.68, pow(mTemp, 1.55));
+                midCol = plasmaPalette(mTemp) * mDens * tempGain * 0.88;
+                midAlpha = clamp(mDens * 0.80, 0.0, 0.93);
             }
         }
 
         // =====================================================================
-        // LAYER 3 (Front Depth z = +0.52): Upper-Left Front-Crossing Luminous Silk Stream
-        //           Passes physically in front of the sphere, anchored tightly to pJ on uGyro orbit!
+        // LAYER 3 (Front Depth z = +0.58): Foreground Curved Swirling Plasma Current
+        //           Follows the front-lower curvature of the sweeping orbital arc
+        //           strictly OUTSIDE the dark dome -> rich 3D parallax on uGyro, ZERO piercing spike!
         // =====================================================================
         vec3 frontCol = vec3(0.0);
         float frontAlpha = 0.0;
-        // Anchor plane passes smoothly through (pJ.x, pJ.y, 0.52) with slight dome curvature tilt
-        // so orbiting uGyro = (-1,0) -> (+1,0) sweeps the upper stream dramatically across the sphere
-        // while keeping the lower junction seamlessly locked to the photon rim!
-        float t3p = intersectPlane(ro, rd, vec3(pJ, 0.42), safeNorm(vec3(0.10, -0.34, 0.935)));
+        float t3p = intersectPlane(ro, rd, vec3(-0.32, -0.88, 0.58), safeNorm(vec3(0.22, 0.28, 0.93)));
         if (t3p > 0.0 && t3p < tHorizon) {
             vec3 P3 = ro + rd * t3p;
-            vec2 relC = P3.xy - pJ;
-            float sC = dot(relC, axisDown);
-            float nC = dot(relC, axisRight);
-
-            // Rises steeply from pJ across front-left of dark circular dome up into top border
-            if (sC > -2.35 && sC < 0.42 * dScale && nC > -0.58 * dScale && nC < 0.52 * dScale) {
-                float sNeg = max(-sC, 0.0);
-                float nCurveC = 0.052 * sNeg * sNeg;
-                float nRelC = nC - nCurveC;
-                float spanC = (1.0 - smoothstep(0.02, 0.40 * dScale, sC))
-                            * smoothstep(-2.35, -1.80, sC);
-
-                // Asymmetric razor-crisp silk band matching Image 1:
-                // Blazing ice-cyan white spine on the right edge, crisp parallel blue & violet threads trailing left
-                float uC = (nRelC + 0.042 * dScale) / max(0.24 * dScale, 0.08);
-                if (uC > -1.35 && uC < 0.85) {
-                    vec4 cf1 = texture(uTex3, vec2(uC * 0.84 + 0.55, sC * 0.30 - flowCross));
-                    float cSharp = cf1.r;
-                    float cBraid = cf1.g;
+            float r3 = length(P3.xy);
+            float outCore3 = smoothstep(1.01, 1.14, r3) * (1.0 - hitHorizon);
+            if (outCore3 > 0.002) {
+                vec2 relA3 = P3.xy - arcCenter;
+                float rArc3 = length(relA3);
+                vec2 aDir3 = relA3 / max(rArc3, 1e-4);
+                float sArc3 = clamp((dot(aDir3, vec2(-0.96, 0.28)) - 0.50) / 0.48, -0.25, 1.25);
+                float u3 = (rArc3 - (arcBaseR + 0.14 * dScale)) / max(0.58 * dScale, 0.22);
+                if (sArc3 > -0.18 && sArc3 < 1.12 && abs(u3) < 1.35) {
+                    float fCoord3 = sArc3 * 1.60 * invScale;
+                    vec4 f1 = texture(uTex3, vec2(u3 * 0.52 + 0.48, fCoord3 - flowFront));
+                    float fFil = f1.r;
+                    float fCloud = f1.g;
                     if (uQuality >= 1) {
-                        vec4 cf2 = texture(uTex3, vec2(uC * 1.40 + 0.22 + (cf1.b - 0.5) * 0.05, sC * 0.46 - flowCross * 1.38));
-                        cSharp = cf1.r * 0.62 + cf2.r * 0.38;
-                        cBraid = cf1.g * 0.54 + cf2.g * 0.46;
+                        float w3 = (f1.b - 0.5) * 0.30;
+                        vec4 f2 = texture(uTex3, vec2((u3 * 0.80 + w3) + 0.31, fCoord3 * 1.65 - flowFront * 1.45));
+                        fFil = f1.r * 0.58 + f2.r * 0.42;
+                        fCloud = f1.g * 0.54 + f2.g * 0.46;
                     }
-                    float rightClip = 1.0 - smoothstep(0.04 * dScale, 0.13 * dScale, nRelC - 0.04 * dScale);
-                    float leftFade = 1.0 - smoothstep(0.35, 1.25, max(-uC, 0.0));
-                    float spine = exp(-pow((nRelC - 0.032 * dScale) / max(0.066 * dScale, 0.03), 2.0)) * (0.62 + 0.72 * cSharp);
-                    float body  = exp(-pow((nRelC + 0.025 * dScale) / max(0.115 * dScale, 0.05), 2.0)) * (cSharp * 0.78 + cBraid * 0.38);
-                    float trail = exp(-pow((nRelC + 0.105 * dScale) / max(0.165 * dScale, 0.065), 2.0)) * (cBraid * 0.66 + cf1.a * 0.58);
-
-                    float dfC = spine * 1.45;
-                    float dfM = body  * 1.20;
-                    float dfO = trail * 1.04;
-                    float fDens = (dfC + dfM + dfO) * spanC * rightClip * leftFade;
-                    if (fDens > 1e-4) {
-                        float fTemp = (dfC * 0.96 + dfM * (0.56 + 0.26 * cSharp) + dfO * 0.16) / max(dfC + dfM + dfO, 1e-4);
-                        float fGain = mix(0.70, 1.78, pow(fTemp, 1.50));
-                        frontCol = plasmaPalette(fTemp) * fDens * fGain * 0.96;
-                        frontAlpha = clamp(fDens * 0.86, 0.0, 0.95);
+                    float u3W = u3 + (f1.b - 0.5) * 0.28;
+                    float env3 = smoothstep(-0.15, 0.18, sArc3) * (1.0 - smoothstep(0.45, 1.08, sArc3))
+                               * (1.0 - smoothstep(0.28, 1.18, abs(u3W))) * outCore3;
+                    float rib3 = (fFil * 0.76 + fCloud * 0.36) * env3 * 0.86;
+                    if (rib3 > 1e-4) {
+                        float temp3 = clamp(0.32 + 0.54 * fFil * (1.0 - smoothstep(0.10, 0.85, sArc3)), 0.0, 0.94);
+                        frontCol = plasmaPalette(temp3) * rib3 * mix(0.76, 1.48, temp3);
+                        frontAlpha = clamp(rib3 * 0.65, 0.0, 0.78);
                     }
                 }
             }
         }
 
-        // Front-to-back depth composite across Back (z=-0.34) -> Mid (z=+0.06) -> Front (z=+0.42..1.0+)
+        // Front-to-back depth composite across Back (z=-0.36) -> Mid (z=+0.06) -> Front (z=+0.58)
         plasmaAccum = backCol;
         plasmaOcc = backAlpha;
         plasmaAccum = plasmaAccum * (1.0 - midAlpha) + midCol;
@@ -621,17 +627,17 @@ void main() {
         // ---- 2C. Analytic Razor-Thin Blazing Photon-Ring Rim (0 texture fetches, strictly outside dome) ----
         float rimDist = max(rMin3D - 1.0, 0.0);
         vec2 cDir = pClosest.xy / max(length(pClosest.xy), 1e-4);
-        float rimArc = smoothstep(0.45, -0.45, cDir.y) * 0.78 + smoothstep(0.40, -0.60, cDir.x) * 0.45;
+        float rimArc = smoothstep(0.45, -0.45, cDir.y) * 0.80 + smoothstep(0.40, -0.60, cDir.x) * 0.46;
         float rimUrCut = 1.0 - smoothstep(0.36, 0.84, dot(cDir, vec2(0.54, 0.84)));
-        float rimCore = exp(-rimDist / 0.011) * (1.0 - hitHorizon) * rimArc * rimUrCut;
-        float rimHalo = exp(-rimDist / 0.042) * (1.0 - hitHorizon) * rimArc * rimUrCut * 0.28;
-        plasmaAccum += plasmaPalette(0.97) * (rimCore * 2.45) + plasmaPalette(0.68) * (rimHalo * 1.10);
+        float rimCore = exp(-rimDist / 0.012) * (1.0 - hitHorizon) * rimArc * rimUrCut;
+        float rimHalo = exp(-rimDist / 0.048) * (1.0 - hitHorizon) * rimArc * rimUrCut * 0.32;
+        plasmaAccum += plasmaPalette(0.97) * (rimCore * 2.40) + plasmaPalette(0.68) * (rimHalo * 1.10);
 
         plasmaAccum *= sanctuaryMask;
         plasmaOcc *= sanctuaryMask;
     }
 
-    // ---- 2D. Calibrated HDR Composite (Pure #000000 Dome Core + Crisp 3D Silk + AA Stars) ----
+    // ---- 2D. Calibrated HDR Composite (Pure #000000 Dome Core + Organic 3D Plasma + AA Stars) ----
     float brightGain = pBrightness * lockedCalm * (1.0 + 0.20 * pulseAmt);
     vec3 finalSpace = spaceCol * (1.0 - clamp(plasmaOcc, 0.0, 0.94)) + plasmaAccum * brightGain;
 

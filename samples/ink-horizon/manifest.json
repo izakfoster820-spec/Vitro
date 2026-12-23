@@ -2,9 +2,9 @@
   "schema": 1,
   "id": "ink-horizon",
   "name": "Ink Horizon",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "author": "Vitro",
-  "description": "Analytic 3D multi-depth luminous silk black hole with crisp braided plasma filaments, orbital gyroscope parallax, 3D anti-aliased starfield, and a foreground character with pupil gaze tracking, wake blink, and weighted hair physics.",
+  "description": "Analytic 3D multi-depth organic turbulent plasma black hole with swirling cosmic filaments, orbital gyroscope parallax, 3D anti-aliased starfield, and a foreground character with pupil gaze tracking, wake blink, and weighted hair physics.",
   "license": "MIT",
   "post": {
     "exposure": 1.0,
