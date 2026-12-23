@@ -3,10 +3,13 @@ package com.izakfoster.vitro.wallpaper
 import android.app.WallpaperColors
 import android.content.Context
 import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
+import java.util.concurrent.atomic.AtomicReference
 import com.izakfoster.vitro.core.Clock
 import com.izakfoster.vitro.core.SystemClock
 import com.izakfoster.vitro.data.VitroSettings
@@ -49,7 +52,13 @@ class VitroEngine(
 ) {
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val gateLock = Any()
+
+    private val cachedWallpaperColors = AtomicReference<WallpaperColors>(
+        WallpaperColorAnalyzer.defaultWallpaperColors(),
+    )
+    private val lastColorAnalysis = AtomicReference<WallpaperColorAnalysis?>(null)
 
     private val motionFilter = MotionFilter()
     private val motionSource = MotionSource(context, motionFilter)
@@ -96,6 +105,13 @@ class VitroEngine(
 
         override fun applyConfig(config: RenderConfig) {
             if (!destroyed) {
+                if (config.loadedPackage == null) {
+                    val prev = lastColorAnalysis.getAndSet(null)
+                    cachedWallpaperColors.set(WallpaperColorAnalyzer.defaultWallpaperColors())
+                    if (prev != null) {
+                        postNotifyColorsChanged()
+                    }
+                }
                 renderThread?.applyConfig(config)
             }
         }
@@ -155,16 +171,6 @@ class VitroEngine(
                 renderThread?.trimMemory()
             }
         }
-
-        override fun notifyColorsChangedSafe() {
-            if (!destroyed) {
-                runCatching {
-                    notifyColorsChangedCallback()
-                }.onFailure { t ->
-                    Log.e(TAG, "notifyColorsChanged failed for engine=$engineId", t)
-                }
-            }
-        }
     }
 
     fun onCreate(surfaceHolder: SurfaceHolder?) {
@@ -188,6 +194,7 @@ class VitroEngine(
             val role = if (isPreviewCached) "Preview" else "Live"
             val thread = RenderThread("VitroRender-$role-$engineId", DefaultGlCapsProvider, clock)
             thread.inputSampler = ::sampleInputsOnRenderThread
+            thread.onColorSampled = ::handleColorSampleOnRenderThread
             renderThread = thread
 
             engineScope.launch {
@@ -284,11 +291,30 @@ class VitroEngine(
     }
 
     fun onComputeColors(): WallpaperColors {
-        return runCatching {
-            session.currentWallpaperColors()
-        }.getOrElse { t ->
-            Log.e(TAG, "onComputeColors failed for engine=$engineId", t)
-            WallpaperSession.DEFAULT_WALLPAPER_COLORS
+        return cachedWallpaperColors.get()
+    }
+
+    private fun handleColorSampleOnRenderThread(rgba: ByteArray, width: Int, height: Int) {
+        if (destroyed) return
+        val analysis = WallpaperColorAnalyzer.analyze(rgba, width, height)
+        val previous = lastColorAnalysis.get()
+        if (!WallpaperColorAnalyzer.isMeaningfullyDifferent(previous, analysis)) {
+            return
+        }
+        lastColorAnalysis.set(analysis)
+        cachedWallpaperColors.set(WallpaperColorAnalyzer.toWallpaperColors(analysis))
+        postNotifyColorsChanged()
+    }
+
+    private fun postNotifyColorsChanged() {
+        mainHandler.post {
+            if (!destroyed) {
+                runCatching {
+                    notifyColorsChangedCallback()
+                }.onFailure { t ->
+                    Log.e(TAG, "notifyColorsChanged failed for engine=$engineId", t)
+                }
+            }
         }
     }
 
@@ -299,9 +325,11 @@ class VitroEngine(
                 lastGateOpen = false
                 motionSource.close()
             }
+            mainHandler.removeCallbacksAndMessages(null)
             session.unregisterEngine(handle)
             engineScope.cancel()
             renderThread?.inputSampler = null
+            renderThread?.onColorSampled = null
             renderThread?.release()
             renderThread = null
             attachedSurface = null

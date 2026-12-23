@@ -79,6 +79,9 @@ class RenderThread(
     @Volatile
     var inputSampler: ((Long) -> UniformInputs)? = null
 
+    @Volatile
+    var onColorSampled: ((rgba: ByteArray, width: Int, height: Int) -> Unit)? = null
+
     private val _stats = MutableStateFlow(FrameStats())
     val stats: StateFlow<FrameStats> = _stats.asStateFlow()
 
@@ -115,6 +118,12 @@ class RenderThread(
     private var contextGeneration: Int = 0
     private var framesRendered: Long = 0L
     private var appliedConfigRevision: Long = 0L
+
+    // On-demand throttled WallpaperColors sampling state (render-thread-only)
+    private var colorSamplePending: Boolean = false
+    private var framesUntilColorSample: Int = 0
+    private var colorSampleEarliestNanos: Long = 0L
+    private var lastColorSampleNanos: Long = Long.MIN_VALUE
 
     // uTime clock (B6: counts visible seconds; wraps at invisibility >= 3600s, hard wrap 14400s)
     private var visibleTimeSec: Float = 0f
@@ -382,7 +391,8 @@ class RenderThread(
 
     private fun handleApplyConfig() {
         val cfg = pendingConfig.getAndSet(null) ?: return
-        val prevTier = currentConfig.effectiveTier
+        val prevConfig = currentConfig
+        val prevTier = prevConfig.effectiveTier
         currentConfig = cfg
 
         if (cfg.effectiveTier != prevTier) {
@@ -399,6 +409,7 @@ class RenderThread(
             packageLoadGeneration++
             loadedPackage = null
             pendingOrLoadedPackage = null
+            colorSamplePending = false
             if (eglCore.isInitialized) {
                 renderer.clearPackage()
             }
@@ -456,6 +467,16 @@ class RenderThread(
                 renderState = RenderState.OK
                 lastErrorMessage = null
             }
+            if (cfg.paramValues != prevConfig.paramValues || cfg.postOverride != prevConfig.postOverride) {
+                val now = clock.monotonicNanos()
+                colorSamplePending = true
+                framesUntilColorSample = 0
+                colorSampleEarliestNanos = if (lastColorSampleNanos == Long.MIN_VALUE) {
+                    now
+                } else {
+                    maxOf(now, lastColorSampleNanos + COLOR_SAMPLE_THROTTLE_NANOS)
+                }
+            }
             appliedConfigRevision = cfg.configRevision
         }
         publishStats()
@@ -485,6 +506,9 @@ class RenderThread(
                 renderState = RenderState.OK
                 lastErrorMessage = null
                 watchdog.reset()
+                colorSamplePending = true
+                framesUntilColorSample = INITIAL_COLOR_SAMPLE_DELAY_FRAMES
+                colorSampleEarliestNanos = 0L
                 if (surfaceWidth > 0 && surfaceHeight > 0) {
                     renderer.onSurfaceResized(surfaceWidth, surfaceHeight, currentConfig.effectiveTier)
                 }
@@ -509,6 +533,7 @@ class RenderThread(
         attachedSurface = null
         loadedPackage = null
         pendingOrLoadedPackage = null
+        colorSamplePending = false
         renderer.release()
         eglCore.release()
         choreographer = null
@@ -555,12 +580,36 @@ class RenderThread(
                 return handleSwapFailure(SwapResult.SURFACE_LOST)
             }
             val frameInputs = inputSampler?.invoke(frameTimeNanos)?.also { inputs = it } ?: inputs
+            val sampleCallback = onColorSampled
+            val shouldSampleColors = if (sampleCallback != null && colorSamplePending && !renderer.isSafeMode) {
+                if (framesUntilColorSample > 0) {
+                    framesUntilColorSample--
+                    false
+                } else {
+                    startNanos >= colorSampleEarliestNanos
+                }
+            } else {
+                false
+            }
             renderer.renderFrame(
                 timeSec = visibleTimeSec,
                 inputs = frameInputs,
                 paramValues = currentConfig.paramValues,
                 postOverride = currentConfig.postOverride,
                 tier = currentConfig.effectiveTier,
+                onColorSample = if (shouldSampleColors && sampleCallback != null) {
+                    { rgba, w, h ->
+                        colorSamplePending = false
+                        lastColorSampleNanos = startNanos
+                        runCatching {
+                            sampleCallback(rgba, w, h)
+                        }.onFailure { t ->
+                            Log.e(TAG, "Color sample callback failed", t)
+                        }
+                    }
+                } else {
+                    null
+                },
             )
             return when (val swap = eglCore.swapBuffers()) {
                 SwapResult.OK -> {
@@ -794,6 +843,8 @@ class RenderThread(
         private const val MAX_VSYNC_DELTA_NANOS = 100_000_000L
         private const val LTPO_RECOMPUTE_THRESHOLD_HZ = 1.5f
         private const val STATS_PUBLISH_INTERVAL_NANOS = 500_000_000L
+        private const val INITIAL_COLOR_SAMPLE_DELAY_FRAMES = 1
+        private const val COLOR_SAMPLE_THROTTLE_NANOS = 1_000_000_000L
 
         private const val SOFT_WRAP_TIME_SEC = 3_600f
         private const val HARD_WRAP_TIME_SEC = 14_400f

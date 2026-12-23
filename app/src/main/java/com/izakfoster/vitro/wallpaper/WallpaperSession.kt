@@ -1,14 +1,9 @@
 package com.izakfoster.vitro.wallpaper
 
-import android.app.WallpaperColors
 import android.content.ComponentCallbacks2
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.os.Handler
 import android.os.HandlerThread
-import android.os.Looper
 import android.util.Log
 import com.izakfoster.vitro.core.VitroPaths
 import com.izakfoster.vitro.data.ActiveConfigStore
@@ -21,7 +16,6 @@ import com.izakfoster.vitro.gl.RenderConfig
 import com.izakfoster.vitro.pkg.PackageStore
 import com.izakfoster.vitro.signals.PowerSnapshot
 import java.io.Closeable
-import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -29,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Lightweight handle exposed by each active wallpaper engine so [WallpaperSession] can push
- * configs, memory trims, and color-change notifications without holding GL or View references.
+ * configs and memory trims without holding GL or View references.
  */
 interface WallpaperEngineHandle {
     val id: Long
@@ -40,7 +34,6 @@ interface WallpaperEngineHandle {
     fun onScreenOff() {}
     fun onUserPresent() {}
     fun trimMemory()
-    fun notifyColorsChangedSafe()
 }
 
 /**
@@ -73,7 +66,6 @@ class WallpaperSession(
     )
 
     private val ioThread = HandlerThread("VitroWallpaperIo")
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val lifecycleLock = Any()
     private val engines = CopyOnWriteArrayList<WallpaperEngineHandle>()
     private val initialized = AtomicBoolean(false)
@@ -82,15 +74,9 @@ class WallpaperSession(
     @Volatile
     private var closed: Boolean = false
 
-    @Volatile
-    private var cachedWallpaperColors: WallpaperColors = DEFAULT_WALLPAPER_COLORS
-
     // Accessed only on ioThread
     private var ioHandler: Handler? = null
     private var configSync: ConfigSync? = null
-    private var lastColorsPackageId: String? = null
-    private var lastColorsPreviewPath: String? = null
-    private var lastColorsPreviewMtime: Long = -1L
 
     private val gateOpenCheckRunnable = Runnable {
         if (closed || !initialized.get()) return@Runnable
@@ -130,8 +116,6 @@ class WallpaperSession(
             false
         }
     }
-
-    fun currentWallpaperColors(): WallpaperColors = cachedWallpaperColors
 
     fun requestGateOpenCheck() {
         val handler = ioHandler ?: return
@@ -265,7 +249,6 @@ class WallpaperSession(
             val settingsRev = settingsStore.readOrNull()?.revision
             sync.markApplied(activeRevision = target.activeRevision, settingsRevision = settingsRev)
             initialized.set(true)
-            updateWallpaperColorsOnIo(target, notifyEngines = false)
             dispatchToEngines(target)
         } catch (t: Throwable) {
             Log.e(TAG, "WallpaperSession startup initialization failed", t)
@@ -278,7 +261,6 @@ class WallpaperSession(
         if (closed) return
         try {
             val target = coordinator.onConfigReload(event)
-            updateWallpaperColorsOnIo(target, notifyEngines = true)
             dispatchToEngines(target)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to apply config reload", t)
@@ -297,76 +279,7 @@ class WallpaperSession(
         }
     }
 
-    private fun updateWallpaperColorsOnIo(target: ResolvedWallpaperTarget, notifyEngines: Boolean) {
-        val packageId = if (target.loadedPackage != null) target.activePackageId else null
-        val previewFile = if (target.loadedPackage != null) target.installedPackage?.previewFile else null
-        val previewPath = previewFile?.absolutePath
-        val previewMtime = if (previewFile != null && previewFile.isFile) previewFile.lastModified() else -1L
-
-        if (packageId == lastColorsPackageId &&
-            previewPath == lastColorsPreviewPath &&
-            previewMtime == lastColorsPreviewMtime
-        ) {
-            return
-        }
-
-        lastColorsPackageId = packageId
-        lastColorsPreviewPath = previewPath
-        lastColorsPreviewMtime = previewMtime
-
-        cachedWallpaperColors = decodeWallpaperColorsOrDefault(previewFile)
-        if (notifyEngines && !closed) {
-            mainHandler.post {
-                if (closed) return@post
-                for (engine in engines) {
-                    runCatching {
-                        engine.notifyColorsChangedSafe()
-                    }.onFailure { t ->
-                        Log.e(TAG, "Failed to notify colors changed for engine ${engine.id}", t)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun decodeWallpaperColorsOrDefault(previewFile: File?): WallpaperColors {
-        if (previewFile == null || !previewFile.isFile) {
-            return DEFAULT_WALLPAPER_COLORS
-        }
-        var bitmap: Bitmap? = null
-        return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(previewFile.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                return DEFAULT_WALLPAPER_COLORS
-            }
-            var sampleSize = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > COLOR_PREVIEW_MAX_EDGE_PX) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            bitmap = BitmapFactory.decodeFile(previewFile.absolutePath, decodeOpts)
-                ?: return DEFAULT_WALLPAPER_COLORS
-            WallpaperColors.fromBitmap(bitmap)
-        } catch (_: Throwable) {
-            DEFAULT_WALLPAPER_COLORS
-        } finally {
-            bitmap?.recycle()
-        }
-    }
-
     companion object {
         private const val TAG = "VitroWallpaperSession"
-        private const val OBSIDIAN_COLOR: Int = 0xFF09090B.toInt()
-        private const val COLOR_PREVIEW_MAX_EDGE_PX: Int = 128
-
-        val DEFAULT_WALLPAPER_COLORS: WallpaperColors = WallpaperColors(
-            Color.valueOf(OBSIDIAN_COLOR),
-            null,
-            null,
-        )
     }
 }

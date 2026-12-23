@@ -8,6 +8,7 @@ import com.izakfoster.vitro.pkg.model.LoadedPackage
 import com.izakfoster.vitro.pkg.model.ParamValue
 import com.izakfoster.vitro.pkg.model.PostSpec
 import com.izakfoster.vitro.signals.UniformInputs
+import java.nio.ByteBuffer
 
 /**
  * Single-threaded OpenGL ES 3.0 frame renderer (§1.3, §3.5, §3.7).
@@ -41,6 +42,8 @@ class Renderer {
     private var bloomPass: BloomPass? = null
     private var compositePass: CompositePass? = null
     private var activeScene: LoadedScene? = null
+    private var colorSampleTarget: RenderTarget? = null
+    private var colorSampleBuffer: ByteBuffer? = null
 
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
@@ -175,6 +178,7 @@ class Renderer {
      */
     fun trimMemory() {
         hdrTargets?.release()
+        releaseColorSampleTarget()
         checkGlError("trimMemory")
     }
 
@@ -184,6 +188,7 @@ class Renderer {
         paramValues: Map<String, ParamValue>,
         postOverride: PostSpec?,
         tier: TierProfile,
+        onColorSample: ((rgba: ByteArray, width: Int, height: Int) -> Unit)? = null,
     ) {
         if (!isInitialized || surfaceWidth <= 0 || surfaceHeight <= 0) return
 
@@ -242,6 +247,16 @@ class Renderer {
             post = post,
         )
 
+        if (onColorSample != null) {
+            captureColorSample(
+                composite = composite,
+                sceneTextureId = sceneTarget.textureId,
+                bloomTextureId = bloomTextureId,
+                post = post,
+                onColorSample = onColorSample,
+            )
+        }
+
         // Pass 6: Invalidate intermediate FBO attachments (GL_COLOR_ATTACHMENT0 only)
         targets.invalidate(sceneTarget)
         if (bloomTextureId != 0) {
@@ -256,11 +271,129 @@ class Renderer {
         checkGlError("renderFrame")
     }
 
+    private fun captureColorSample(
+        composite: CompositePass,
+        sceneTextureId: Int,
+        bloomTextureId: Int,
+        post: PostSpec,
+        onColorSample: (rgba: ByteArray, width: Int, height: Int) -> Unit,
+    ) {
+        val sampleTarget = ensureColorSampleTarget() ?: return
+        composite.execute(
+            surfaceWidth = COLOR_SAMPLE_SIZE,
+            surfaceHeight = COLOR_SAMPLE_SIZE,
+            sceneTextureId = sceneTextureId,
+            bloomTextureId = bloomTextureId,
+            post = post,
+            targetFboId = sampleTarget.fboId,
+        )
+        val buf = colorSampleBuffer ?: ByteBuffer.allocateDirect(COLOR_SAMPLE_BYTE_COUNT).also {
+            colorSampleBuffer = it
+        }
+        buf.clear()
+        GLES30.glReadPixels(
+            0,
+            0,
+            COLOR_SAMPLE_SIZE,
+            COLOR_SAMPLE_SIZE,
+            GLES30.GL_RGBA,
+            GLES30.GL_UNSIGNED_BYTE,
+            buf,
+        )
+        buf.rewind()
+        val bytes = ByteArray(COLOR_SAMPLE_BYTE_COUNT)
+        buf.get(bytes)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        checkGlError("captureColorSample")
+        onColorSample(bytes, COLOR_SAMPLE_SIZE, COLOR_SAMPLE_SIZE)
+    }
+
+    private fun ensureColorSampleTarget(): RenderTarget? {
+        colorSampleTarget?.let { return it }
+
+        val texIds = IntArray(1)
+        val fboIds = IntArray(1)
+        GLES30.glGenTextures(1, texIds, 0)
+        GLES30.glGenFramebuffers(1, fboIds, 0)
+        val texId = texIds[0]
+        val fboId = fboIds[0]
+        if (texId == 0 || fboId == 0) {
+            if (texId != 0) GLES30.glDeleteTextures(1, texIds, 0)
+            if (fboId != 0) GLES30.glDeleteFramebuffers(1, fboIds, 0)
+            return null
+        }
+
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D,
+            0,
+            GLES30.GL_RGBA8,
+            COLOR_SAMPLE_SIZE,
+            COLOR_SAMPLE_SIZE,
+            0,
+            GLES30.GL_RGBA,
+            GLES30.GL_UNSIGNED_BYTE,
+            null,
+        )
+
+        val err = GLES30.glGetError()
+        if (err != GLES30.GL_NO_ERROR) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            GLES30.glDeleteFramebuffers(1, fboIds, 0)
+            GLES30.glDeleteTextures(1, texIds, 0)
+            return null
+        }
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
+        GLES30.glFramebufferTexture2D(
+            GLES30.GL_FRAMEBUFFER,
+            GLES30.GL_COLOR_ATTACHMENT0,
+            GLES30.GL_TEXTURE_2D,
+            texId,
+            0,
+        )
+
+        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            GLES30.glDeleteFramebuffers(1, fboIds, 0)
+            GLES30.glDeleteTextures(1, texIds, 0)
+            while (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
+                // drain probe error
+            }
+            return null
+        }
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        return RenderTarget(
+            fboId = fboId,
+            textureId = texId,
+            width = COLOR_SAMPLE_SIZE,
+            height = COLOR_SAMPLE_SIZE,
+        ).also { colorSampleTarget = it }
+    }
+
+    private fun releaseColorSampleTarget() {
+        val target = colorSampleTarget ?: return
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        GLES30.glDeleteFramebuffers(1, intArrayOf(target.fboId), 0)
+        GLES30.glDeleteTextures(1, intArrayOf(target.textureId), 0)
+        colorSampleTarget = null
+    }
+
     fun release() {
         activeScene?.release()
         activeScene = null
         hdrTargets?.release()
         hdrTargets = null
+        releaseColorSampleTarget()
         bloomPass?.release()
         bloomPass = null
         compositePass?.release()
@@ -284,5 +417,7 @@ class Renderer {
 
     companion object {
         private const val TAG = "VitroRenderer"
+        const val COLOR_SAMPLE_SIZE: Int = 32
+        private const val COLOR_SAMPLE_BYTE_COUNT: Int = COLOR_SAMPLE_SIZE * COLOR_SAMPLE_SIZE * 4
     }
 }

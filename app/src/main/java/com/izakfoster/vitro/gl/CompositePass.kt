@@ -24,8 +24,9 @@ class CompositePass private constructor(
         sceneTextureId: Int,
         bloomTextureId: Int,
         post: PostSpec,
+        targetFboId: Int = 0,
     ) {
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFboId)
         GLES30.glViewport(0, 0, surfaceWidth, surfaceHeight)
 
         program.use()
