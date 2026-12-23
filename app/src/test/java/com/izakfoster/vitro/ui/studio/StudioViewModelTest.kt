@@ -361,6 +361,58 @@ class StudioViewModelTest {
         assertFalse(vm.uiState.value.isWakeSimulating)
     }
 
+    @Test
+    fun userPresetsAreLoadedAndAppliedInMemoryAndDockItemsOrderGroupsCorrectly() = runTest(testDispatcher) {
+        val savedA = presetStore.create(
+            name = "Warm Horizon",
+            packageId = "valid-full",
+            uniformOverrides = mapOf(
+                "pDiskGlow" to JsonPrimitive(3.4f),
+                "pStyle" to JsonPrimitive("Cold"),
+            ),
+            post = PostOverrides(exposure = 1.75f),
+        )
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        assertEquals(listOf(savedA.id), vm.uiState.value.userPresets.map { it.id })
+        assertNull(vm.uiState.value.selectedUserPresetId)
+
+        val manifest = checkNotNull(vm.uiState.value.manifest)
+        val dockItems = com.izakfoster.vitro.ui.studio.controls.buildStudioControlItems(manifest)
+        assertEquals(
+            listOf(
+                com.izakfoster.vitro.ui.studio.controls.StudioControlItem.PRESETS_ID,
+                "pDiskGlow",
+                "pDiskTint",
+                "pLensing",
+                "pStyle",
+                com.izakfoster.vitro.ui.studio.controls.StudioControlItem.ENGINE_EXPOSURE_ID,
+                com.izakfoster.vitro.ui.studio.controls.StudioControlItem.ENGINE_BLOOM_INTENSITY_ID,
+                com.izakfoster.vitro.ui.studio.controls.StudioControlItem.ENGINE_BLOOM_THRESHOLD_ID,
+            ),
+            dockItems.map { it.id },
+        )
+
+        vm.applyUserPreset(savedA.id)
+        assertEquals(savedA.id, vm.uiState.value.selectedUserPresetId)
+        assertEquals("Warm Horizon", vm.uiState.value.sourcePresetName)
+        assertEquals(3.4f, vm.uiState.value.values["pDiskGlow"]!!.jsonPrimitive.float, 1e-4f)
+        assertEquals("Cold", vm.uiState.value.values["pStyle"]!!.jsonPrimitive.content)
+        assertEquals(1.75f, vm.uiState.value.exposure, 1e-4f)
+
+        val glowItem = dockItems.first { it.id == "pDiskGlow" }
+        val exposureItem = dockItems.first { it.id == com.izakfoster.vitro.ui.studio.controls.StudioControlItem.ENGINE_EXPOSURE_ID }
+        assertTrue(com.izakfoster.vitro.ui.studio.controls.isStudioControlModified(glowItem, manifest, vm.uiState.value))
+        assertTrue(com.izakfoster.vitro.ui.studio.controls.isStudioControlModified(exposureItem, manifest, vm.uiState.value))
+
+        vm.savePreset("Warm Horizon 2")
+        advanceUntilIdle()
+        assertEquals(2, vm.uiState.value.userPresets.size)
+        assertEquals("Warm Horizon 2", vm.uiState.value.userPresets.first().name)
+        assertEquals(vm.uiState.value.userPresets.first().id, vm.uiState.value.selectedUserPresetId)
+    }
+
     private class FakeClock(var nowNanos: Long = 1_000_000_000L) : Clock {
         var wallMs: Long = 1_766_357_100_000L
         override fun monotonicNanos(): Long = nowNanos

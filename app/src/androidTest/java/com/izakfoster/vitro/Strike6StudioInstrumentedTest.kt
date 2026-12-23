@@ -14,7 +14,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -116,34 +116,49 @@ class Strike6StudioInstrumentedTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             !viewModel.uiState.value.isLoading
         }
-        expandSheetIfCompact()
 
-        // Verify exact widgets from valid_full + 5-option enum menu.
-        composeRule.onNodeWithTag("param_slider_pDiskGlow").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("param_color_pDiskTint").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("param_bool_pLensing").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("param_enum_segmented_pStyle").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("param_enum_menu_pPalette").performScrollTo().assertIsDisplayed()
+        // First parameter (float) is immediately active in Row 1 of the floating dock.
+        composeRule.onNodeWithTag("param_slider_pDiskGlow").assertIsDisplayed()
 
-        // Verify automatic Engine group controls.
-        composeRule.onNodeWithTag("engine_slider_exposure").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("engine_slider_bloom_intensity").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("engine_slider_bloom_threshold").performScrollTo().assertIsDisplayed()
+        // Verify each parameter type and Engine control via the horizontal parameter chip strip.
+        selectControlChip("pDiskTint")
+        composeRule.onNodeWithTag("param_color_pDiskTint").assertIsDisplayed()
 
-        // Open > 4 option enum dropdown menu and select an option.
-        composeRule.onNodeWithTag("param_enum_menu_pPalette").performScrollTo().performClick()
-        composeRule.onNodeWithText("Arctic").assertIsDisplayed().performClick()
+        selectControlChip("pLensing")
+        composeRule.onNodeWithTag("param_bool_pLensing").assertIsDisplayed()
+
+        selectControlChip("pStyle")
+        composeRule.onNodeWithTag("param_enum_pStyle").assertIsDisplayed()
+
+        selectControlChip("pPalette")
+        composeRule.onNodeWithTag("param_enum_pPalette").assertIsDisplayed()
+
+        // Select an option from the 5-option enum horizontal chip strip.
+        composeRule.onNodeWithTag("param_enum_pPalette")
+            .performScrollToNode(hasTestTag("param_enum_option_pPalette_Arctic"))
+        composeRule.onNodeWithTag("param_enum_option_pPalette_Arctic").performClick()
         composeRule.runOnIdle {
             assertEquals("Arctic", viewModel.uiState.value.values["pPalette"]!!.jsonPrimitive.content)
         }
 
+        // Verify automatic Engine group controls.
+        selectControlChip("__engine_exposure__")
+        composeRule.onNodeWithTag("engine_slider_exposure").assertIsDisplayed()
+
+        selectControlChip("__engine_bloom_intensity__")
+        composeRule.onNodeWithTag("engine_slider_bloom_intensity").assertIsDisplayed()
+
+        selectControlChip("__engine_bloom_threshold__")
+        composeRule.onNodeWithTag("engine_slider_bloom_threshold").assertIsDisplayed()
+
         // Toggle bool and edit float, verify per-control reset.
-        composeRule.onNodeWithTag("param_bool_pLensing").performScrollTo().performClick()
+        selectControlChip("pLensing")
+        composeRule.onNodeWithTag("param_bool_pLensing").performClick()
         composeRule.runOnIdle {
             assertFalse(viewModel.uiState.value.values["pLensing"]!!.jsonPrimitive.boolean)
             viewModel.onFloatParamChanged("pDiskGlow", 3.2f)
         }
-        composeRule.onNodeWithTag("reset_Lensing").performScrollTo().performClick()
+        composeRule.onNodeWithTag("reset_Lensing").performClick()
         composeRule.runOnIdle {
             assertTrue(viewModel.uiState.value.values["pLensing"]!!.jsonPrimitive.boolean)
             assertEquals(3.2f, viewModel.uiState.value.values["pDiskGlow"]!!.jsonPrimitive.float, 1e-4f)
@@ -175,13 +190,19 @@ class Strike6StudioInstrumentedTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             !viewModel.uiState.value.isLoading
         }
-        expandSheetIfCompact()
 
-        // Edit multiple parameters including bool, segmented enum, menu enum, float, and Engine.
-        composeRule.onNodeWithTag("param_bool_pLensing").performScrollTo().performClick()
-        composeRule.onNodeWithContentDescription("Style: Cold").performScrollTo().performClick()
-        composeRule.onNodeWithTag("param_enum_menu_pPalette").performScrollTo().performClick()
-        composeRule.onNodeWithText("Ember").performClick()
+        // Edit multiple parameters including bool, enum <= 4, enum > 4, float, and Engine.
+        selectControlChip("pLensing")
+        composeRule.onNodeWithTag("param_bool_pLensing").performClick()
+
+        selectControlChip("pStyle")
+        composeRule.onNodeWithContentDescription("Style: Cold").performClick()
+
+        selectControlChip("pPalette")
+        composeRule.onNodeWithTag("param_enum_pPalette")
+            .performScrollToNode(hasTestTag("param_enum_option_pPalette_Ember"))
+        composeRule.onNodeWithTag("param_enum_option_pPalette_Ember").performClick()
+
         composeRule.runOnIdle {
             viewModel.onFloatParamChanged("pDiskGlow", 2.45f)
             viewModel.onExposureChanged(1.65f)
@@ -312,13 +333,20 @@ class Strike6StudioInstrumentedTest {
         composeRule.runOnIdle {
             assertEquals(LockState.Unlocking, viewModel.currentLockState())
         }
+
+        // Eye button hides the HUD cleanly; tapping the canvas restores it.
+        composeRule.onNodeWithTag("studio_hud_toggle").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithTag("studio_bottom_dock").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithTag("studio_canvas_tap_target").performClick()
+        composeRule.onNodeWithTag("studio_bottom_dock").assertIsDisplayed()
     }
 
-    private fun expandSheetIfCompact() {
-        val toggleNodes = composeRule.onAllNodes(hasTestTag("studio_sheet_toggle")).fetchSemanticsNodes()
-        if (toggleNodes.isNotEmpty()) {
-            composeRule.onNodeWithTag("studio_sheet_toggle").performClick()
-        }
+    private fun selectControlChip(controlId: String) {
+        val chipTag = "studio_param_chip_$controlId"
+        composeRule.onNodeWithTag("studio_param_strip").performScrollToNode(hasTestTag(chipTag))
+        composeRule.onNodeWithTag(chipTag).performClick()
     }
 
     private fun createStudioViewModel(

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -33,6 +34,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.izakfoster.vitro.ui.theme.ObsidianTokens
 import java.util.Locale
@@ -44,7 +46,7 @@ import kotlin.math.roundToInt
  * Custom instrument-grade monochrome slider for Studio parameters and Settings.
  *
  * Renders a 3 dp rounded track, optional default-value tick mark, and a tactile 14 dp circular
- * thumb (scaling to 16 dp while dragging) inside a full 48 dp interactive touch target, while
+ * thumb (scaling to 16 dp while dragging) inside a full interactive touch target, while
  * exposing standard accessibility range semantics (`ProgressBarRangeInfo` + `setProgress`).
  */
 @Composable
@@ -55,8 +57,10 @@ fun VitroSlider(
     step: Float? = null,
     defaultValue: Float? = null,
     onValueChangeFinished: (() -> Unit)? = null,
+    onDragStateChanged: ((Boolean) -> Unit)? = null,
     enabled: Boolean = true,
     contentDescription: String? = null,
+    touchHeight: Dp = 48.dp,
     modifier: Modifier = Modifier,
 ) {
     val min = valueRange.start
@@ -68,6 +72,7 @@ fun VitroSlider(
 
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val latestOnDragStateChanged by rememberUpdatedState(onDragStateChanged)
     val latestMin by rememberUpdatedState(min)
     val latestMax by rememberUpdatedState(max)
     val latestStep by rememberUpdatedState(step)
@@ -75,6 +80,15 @@ fun VitroSlider(
     var widthPx by remember { mutableIntStateOf(0) }
     var isDragging by remember { mutableStateOf(false) }
     var dragX by remember { mutableFloatStateOf(0f) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isDragging) {
+                isDragging = false
+                latestOnDragStateChanged?.invoke(false)
+            }
+        }
+    }
 
     val density = LocalDensity.current
     val horizontalInsetPx = with(density) { 8.dp.toPx() }
@@ -101,7 +115,7 @@ fun VitroSlider(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(touchHeight)
             .onSizeChanged { widthPx = it.width }
             .semantics(mergeDescendants = true) {
                 if (contentDescription != null) {
@@ -135,11 +149,13 @@ fun VitroSlider(
                 enabled = enabled,
                 onDragStarted = { startedPosition ->
                     isDragging = true
+                    latestOnDragStateChanged?.invoke(true)
                     dragX = startedPosition.x
                     latestOnValueChange(valueForX(dragX))
                 },
                 onDragStopped = {
                     isDragging = false
+                    latestOnDragStateChanged?.invoke(false)
                     latestOnFinished?.invoke()
                 },
             ),
@@ -156,6 +172,15 @@ fun VitroSlider(
             val trackCorner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
             val alphaScale = if (enabled) 1f else 0.45f
+
+            // Subtle dark contrast backing so track stays legible over bright live shaders when ghosted
+            val haloPad = 1.dp.toPx()
+            drawRoundRect(
+                color = Color(0x5509090B).copy(alpha = 0.34f * alphaScale),
+                topLeft = Offset(trackStart - haloPad, trackTop - haloPad),
+                size = Size(trackWidth + haloPad * 2f, trackHeight + haloPad * 2f),
+                cornerRadius = CornerRadius((trackHeight + haloPad * 2f) / 2f, (trackHeight + haloPad * 2f) / 2f),
+            )
 
             // Inactive track
             drawRoundRect(
@@ -186,7 +211,7 @@ fun VitroSlider(
                 val tickWidth = 1.5.dp.toPx()
                 val tickHeight = 9.dp.toPx()
                 drawRoundRect(
-                    color = Color(0x66FFFFFF).copy(alpha = 0.40f * alphaScale),
+                    color = Color(0x66FFFFFF).copy(alpha = 0.48f * alphaScale),
                     topLeft = Offset(defaultX - tickWidth / 2f, centerY - tickHeight / 2f),
                     size = Size(tickWidth, tickHeight),
                     cornerRadius = CornerRadius(tickWidth / 2f, tickWidth / 2f),

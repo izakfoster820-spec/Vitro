@@ -5,53 +5,53 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,32 +60,37 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.window.core.layout.WindowSizeClass
 import com.izakfoster.vitro.pkg.model.Manifest
 import com.izakfoster.vitro.pkg.model.ParamSpec
+import com.izakfoster.vitro.ui.studio.controls.ActiveControlStage
 import com.izakfoster.vitro.ui.studio.controls.ColorPickerSheet
-import com.izakfoster.vitro.ui.studio.controls.ParamControls
+import com.izakfoster.vitro.ui.studio.controls.ParameterWheelStrip
+import com.izakfoster.vitro.ui.studio.controls.StudioControlItem
+import com.izakfoster.vitro.ui.studio.controls.buildStudioControlItems
+import com.izakfoster.vitro.ui.studio.controls.defaultStudioControlId
 import com.izakfoster.vitro.ui.theme.ObsidianMonoStyle
 import com.izakfoster.vitro.ui.theme.ObsidianTokens
 import com.izakfoster.vitro.ui.theme.VitroIcons
 import com.izakfoster.vitro.ui.theme.obsidianGlass
-import com.izakfoster.vitro.ui.theme.obsidianPill
+import com.izakfoster.vitro.ui.theme.obsidianGlassChrome
 import com.izakfoster.vitro.wallpaper.VitroWallpaperService
 import kotlinx.coroutines.delay
 
 /**
- * Adaptive Dark Obsidian Glass Studio screen hosting the live GL [PreviewSurface],
- * dynamic manifest controls, built-in preset chips, diagnostics HUD, Save Preset dialog,
- * and Set as Wallpaper flow (§5.1–5.3, §6.4, §7).
+ * Full-screen edge-to-edge Studio screen hosting the live GL [PreviewSurface] across 100% of the
+ * viewport with minimal floating glass top controls and a compact 3-row translucent glass bottom
+ * dock (Lightroom-style) for both portrait and landscape phones and tablets.
  */
 @Composable
 fun StudioScreen(
@@ -96,12 +101,12 @@ fun StudioScreen(
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
-    val useSplitView = windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) ||
-        !windowSizeClass.isHeightAtLeastBreakpoint(WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND)
 
     var colorPickerParamId by rememberSaveable { mutableStateOf<String?>(null) }
     var savePresetDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var hudVisible by rememberSaveable { mutableStateOf(true) }
+    var selectedControlId by rememberSaveable(state.packageId) { mutableStateOf<String?>(null) }
+    var isSliderDragging by remember { mutableStateOf(false) }
 
     LaunchedEffect(viewModel, context, onLaunchWallpaperPicker) {
         viewModel.events.collect { event ->
@@ -123,29 +128,172 @@ fun StudioScreen(
         }
     }
 
+    val controlItems = remember(state.manifest) {
+        state.manifest?.let { buildStudioControlItems(it) }.orEmpty()
+    }
+
+    val effectiveSelectedItem = remember(controlItems, selectedControlId, state.manifest) {
+        if (controlItems.isEmpty()) {
+            null
+        } else {
+            val requested = selectedControlId
+            controlItems.firstOrNull { it.id == requested }
+                ?: state.manifest?.let { manifest ->
+                    val defaultId = defaultStudioControlId(manifest)
+                    controlItems.firstOrNull { it.id == defaultId }
+                }
+                ?: controlItems.first()
+        }
+    }
+
+    LaunchedEffect(effectiveSelectedItem?.id, hudVisible) {
+        if (!hudVisible) {
+            isSliderDragging = false
+        }
+    }
+
+    val chromeAlpha by animateFloatAsState(
+        targetValue = if (isSliderDragging) SLIDER_GHOST_ALPHA else 1.0f,
+        animationSpec = tween(
+            durationMillis = SLIDER_GHOST_ANIM_MS,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "StudioSliderGhostChromeAlpha",
+    )
+
     val activeColorParam = remember(state.manifest, colorPickerParamId) {
         val pid = colorPickerParamId ?: return@remember null
         state.manifest?.params?.firstOrNull { it.id == pid } as? ParamSpec.ColorParam
     }
 
-    if (useSplitView) {
-        SplitStudioLayout(
-            viewModel = viewModel,
-            state = state,
-            onBack = onBack,
-            onOpenColorPicker = { colorPickerParamId = it.id },
-            onOpenSavePreset = { savePresetDialogOpen = true },
-            modifier = modifier,
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianTokens.Canvas),
+    ) {
+        // 1. 100% full-screen edge-to-edge live GL wallpaper preview (never split or squished).
+        PreviewSurface(
+            renderer = viewModel.previewRenderer,
+            onResumeChanged = viewModel::onResumeChanged,
+            modifier = Modifier.fillMaxSize(),
         )
-    } else {
-        CompactStudioLayout(
-            viewModel = viewModel,
-            state = state,
-            onBack = onBack,
-            onOpenColorPicker = { colorPickerParamId = it.id },
-            onOpenSavePreset = { savePresetDialogOpen = true },
-            modifier = modifier,
+
+        // 2. Background canvas tap catcher to toggle HUD visibility for unobstructed inspection.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            isSliderDragging = false
+                            hudVisible = !hudVisible
+                        },
+                    )
+                }
+                .then(
+                    if (!hudVisible) {
+                        Modifier.semantics {
+                            contentDescription = "Show controls"
+                            onClick(label = "Show controls") {
+                                hudVisible = true
+                                true
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .testTag("studio_canvas_tap_target"),
         )
+
+        // 3. Minimal floating top bar + FPS overlay + status banner.
+        AnimatedVisibility(
+            visible = hudVisible,
+            enter = fadeIn(tween(HUD_SHOW_ANIM_MS, easing = FastOutSlowInEasing)) +
+                slideInVertically(tween(HUD_SHOW_ANIM_MS, easing = FastOutSlowInEasing)) { -it / 3 },
+            exit = fadeOut(tween(HUD_HIDE_ANIM_MS, easing = FastOutSlowInEasing)) +
+                slideOutVertically(tween(HUD_HIDE_ANIM_MS, easing = FastOutSlowInEasing)) { -it / 3 },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                )
+                .graphicsLayer { alpha = chromeAlpha },
+        ) {
+            StudioFloatingTopChrome(
+                viewModel = viewModel,
+                state = state,
+                onBack = onBack,
+                onHideHud = {
+                    isSliderDragging = false
+                    hudVisible = false
+                },
+            )
+        }
+
+        // 4. Centered loading / error overlays when package is unavailable.
+        if (state.isLoading) {
+            LoadingOverlay(modifier = Modifier.align(Alignment.Center))
+        } else if (state.loadError != null || state.manifest == null) {
+            LoadErrorOverlay(
+                message = state.loadError ?: "Package not found.",
+                onBack = onBack,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+
+        // 5. Compact translucent floating glass bottom dock (Lightroom style).
+        val manifest = state.manifest
+        val selectedItem = effectiveSelectedItem
+        AnimatedVisibility(
+            visible = hudVisible && !state.isLoading && state.loadError == null && manifest != null && selectedItem != null,
+            enter = fadeIn(tween(HUD_SHOW_ANIM_MS, easing = FastOutSlowInEasing)) +
+                slideInVertically(tween(HUD_SHOW_ANIM_MS, easing = FastOutSlowInEasing)) { it / 3 },
+            exit = fadeOut(tween(HUD_HIDE_ANIM_MS, easing = FastOutSlowInEasing)) +
+                slideOutVertically(tween(HUD_HIDE_ANIM_MS, easing = FastOutSlowInEasing)) { it / 3 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .widthIn(max = 600.dp)
+                .fillMaxWidth(),
+        ) {
+            if (manifest != null && selectedItem != null) {
+                FloatingGlassBottomDock(
+                    manifest = manifest,
+                    state = state,
+                    controlItems = controlItems,
+                    selectedItem = selectedItem,
+                    chromeAlpha = { chromeAlpha },
+                    onSelectControl = { item ->
+                        isSliderDragging = false
+                        selectedControlId = item.id
+                    },
+                    onSliderDragStateChanged = { dragging ->
+                        isSliderDragging = dragging
+                    },
+                    onSelectBuiltInPreset = viewModel::applyBuiltInPreset,
+                    onSelectUserPreset = viewModel::applyUserPreset,
+                    onResetAll = viewModel::resetAll,
+                    onFloatChanged = viewModel::onFloatParamChanged,
+                    onOpenColorPicker = { colorPickerParamId = it.id },
+                    onBoolChanged = viewModel::onBoolParamChanged,
+                    onEnumChanged = viewModel::onEnumParamChanged,
+                    onResetParam = viewModel::resetParam,
+                    onExposureChanged = viewModel::onExposureChanged,
+                    onResetExposure = viewModel::resetExposure,
+                    onBloomIntensityChanged = viewModel::onBloomIntensityChanged,
+                    onResetBloomIntensity = viewModel::resetBloomIntensity,
+                    onBloomThresholdChanged = viewModel::onBloomThresholdChanged,
+                    onResetBloomThreshold = viewModel::resetBloomThreshold,
+                    onOpenSavePreset = { savePresetDialogOpen = true },
+                    onSetAsWallpaper = viewModel::setAsWallpaper,
+                )
+            }
+        }
     }
 
     if (activeColorParam != null) {
@@ -172,188 +320,18 @@ fun StudioScreen(
 }
 
 @Composable
-private fun CompactStudioLayout(
+private fun StudioFloatingTopChrome(
     viewModel: StudioViewModel,
     state: StudioState,
     onBack: () -> Unit,
-    onOpenColorPicker: (ParamSpec.ColorParam) -> Unit,
-    onOpenSavePreset: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var sheetExpanded by rememberSaveable { mutableStateOf(false) }
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .background(ObsidianTokens.Canvas),
-    ) {
-        val maxSheetHeight = (maxHeight * 0.62f).coerceAtLeast(280.dp)
-
-        // Unobstructed full-bleed GL preview surface.
-        PreviewSurface(
-            renderer = viewModel.previewRenderer,
-            onResumeChanged = viewModel::onResumeChanged,
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        StudioPreviewChrome(
-            viewModel = viewModel,
-            state = state,
-            onBack = onBack,
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-        )
-
-        if (state.isLoading) {
-            LoadingOverlay(modifier = Modifier.align(Alignment.Center))
-        } else if (state.loadError != null || state.manifest == null) {
-            LoadErrorOverlay(
-                message = state.loadError ?: "Package not found.",
-                onBack = onBack,
-                modifier = Modifier.align(Alignment.Center),
-            )
-        } else {
-            val manifest = state.manifest
-            CompactControlsSheet(
-                manifest = manifest,
-                state = state,
-                expanded = sheetExpanded,
-                maxHeight = maxSheetHeight,
-                onToggleExpanded = { sheetExpanded = !sheetExpanded },
-                onSetExpanded = { sheetExpanded = it },
-                onResetAll = viewModel::resetAll,
-                onSelectBuiltInPreset = viewModel::applyBuiltInPreset,
-                onFloatChanged = viewModel::onFloatParamChanged,
-                onOpenColorPicker = onOpenColorPicker,
-                onBoolChanged = viewModel::onBoolParamChanged,
-                onEnumChanged = viewModel::onEnumParamChanged,
-                onResetParam = viewModel::resetParam,
-                onExposureChanged = viewModel::onExposureChanged,
-                onResetExposure = viewModel::resetExposure,
-                onBloomIntensityChanged = viewModel::onBloomIntensityChanged,
-                onResetBloomIntensity = viewModel::resetBloomIntensity,
-                onBloomThresholdChanged = viewModel::onBloomThresholdChanged,
-                onResetBloomThreshold = viewModel::resetBloomThreshold,
-                onOpenSavePreset = onOpenSavePreset,
-                onSetAsWallpaper = viewModel::setAsWallpaper,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        }
-    }
-}
-
-@Composable
-private fun SplitStudioLayout(
-    viewModel: StudioViewModel,
-    state: StudioState,
-    onBack: () -> Unit,
-    onOpenColorPicker: (ParamSpec.ColorParam) -> Unit,
-    onOpenSavePreset: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxSize()
-            .background(ObsidianTokens.Canvas),
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-        ) {
-            PreviewSurface(
-                renderer = viewModel.previewRenderer,
-                onResumeChanged = viewModel::onResumeChanged,
-                modifier = Modifier.fillMaxSize(),
-            )
-            StudioPreviewChrome(
-                viewModel = viewModel,
-                state = state,
-                onBack = onBack,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical),
-                    ),
-            )
-            if (state.isLoading) {
-                LoadingOverlay(modifier = Modifier.align(Alignment.Center))
-            } else if (state.loadError != null || state.manifest == null) {
-                LoadErrorOverlay(
-                    message = state.loadError ?: "Package not found.",
-                    onBack = onBack,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            }
-        }
-
-        VerticalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineSubtle)
-
-        Column(
-            modifier = Modifier
-                .width(372.dp)
-                .fillMaxHeight()
-                .background(ObsidianTokens.Canvas)
-                .windowInsetsPadding(
-                    WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Vertical),
-                ),
-        ) {
-            ControlsHeaderRow(
-                onResetAll = viewModel::resetAll,
-                resetEnabled = state.manifest != null,
-                trailing = null,
-            )
-            HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineSubtle)
-
-            val manifest = state.manifest
-            if (manifest != null) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                ) {
-                    ParamControls(
-                        manifest = manifest,
-                        state = state,
-                        onSelectBuiltInPreset = viewModel::applyBuiltInPreset,
-                        onFloatChanged = viewModel::onFloatParamChanged,
-                        onOpenColorPicker = onOpenColorPicker,
-                        onBoolChanged = viewModel::onBoolParamChanged,
-                        onEnumChanged = viewModel::onEnumParamChanged,
-                        onResetParam = viewModel::resetParam,
-                        onExposureChanged = viewModel::onExposureChanged,
-                        onResetExposure = viewModel::resetExposure,
-                        onBloomIntensityChanged = viewModel::onBloomIntensityChanged,
-                        onResetBloomIntensity = viewModel::resetBloomIntensity,
-                        onBloomThresholdChanged = viewModel::onBloomThresholdChanged,
-                        onResetBloomThreshold = viewModel::resetBloomThreshold,
-                    )
-                }
-                HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineSubtle)
-                StudioActionFooter(
-                    isApplyingWallpaper = state.isApplyingWallpaper,
-                    onSavePreset = onOpenSavePreset,
-                    onSetAsWallpaper = viewModel::setAsWallpaper,
-                )
-            } else {
-                Box(modifier = Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-@Composable
-private fun StudioPreviewChrome(
-    viewModel: StudioViewModel,
-    state: StudioState,
-    onBack: () -> Unit,
+    onHideHud: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         StudioTopBar(
             title = state.manifest?.name ?: state.packageId,
@@ -365,6 +343,7 @@ private fun StudioPreviewChrome(
             onSimulateWake = viewModel::simulateWake,
             onSimulateUnlock = viewModel::simulateUnlock,
             onToggleDiagnostics = viewModel::toggleDiagnostics,
+            onHideHud = onHideHud,
         )
 
         DiagnosticsOverlay(
@@ -395,50 +374,39 @@ private fun StudioTopBar(
     onSimulateWake: () -> Unit,
     onSimulateUnlock: () -> Unit,
     onToggleDiagnostics: () -> Unit,
+    onHideHud: () -> Unit,
 ) {
-    val pillShape = RoundedCornerShape(12.dp)
+    val pillShape = RoundedCornerShape(14.dp)
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clickable(role = Role.Button, onClick = onBack),
-            contentAlignment = Alignment.Center,
+        // Back button pill
+        GlassIconPillButton(
+            onClick = onBack,
+            selected = false,
+            pillShape = pillShape,
+            contentDescription = "Back",
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .obsidianGlass(
-                        shape = pillShape,
-                        containerColor = ObsidianTokens.GlassScrim,
-                        borderColor = ObsidianTokens.HairlineControl,
-                        grainAlpha = 0.02f,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = VitroIcons.ArrowBack,
-                    contentDescription = "Back",
-                    tint = ObsidianTokens.TextPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            Icon(
+                imageVector = VitroIcons.ArrowBack,
+                contentDescription = null,
+                tint = ObsidianTokens.TextPrimary,
+                modifier = Modifier.size(19.dp),
+            )
         }
 
+        // Package title (+ optional active preset subtitle) pill
         Column(
             modifier = Modifier
                 .weight(1f)
-                .heightIn(min = 40.dp)
-                .obsidianGlass(
-                    shape = pillShape,
-                    containerColor = ObsidianTokens.GlassScrim,
-                    borderColor = ObsidianTokens.HairlineSubtle,
-                    grainAlpha = 0.02f,
-                )
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .heightIn(min = 38.dp)
+                .clip(pillShape)
+                .background(TopPillBg, pillShape)
+                .border(1.dp, TopPillBorder, pillShape)
+                .pointerInput(Unit) { detectTapGestures { } }
+                .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
@@ -459,65 +427,42 @@ private fun StudioTopBar(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClick = onSimulateWake)
-                .testTag("studio_simulate_wake"),
-            contentAlignment = Alignment.Center,
+        // Simulate wake pill
+        GlassIconPillButton(
+            onClick = onSimulateWake,
+            selected = isWakeSimulating,
+            pillShape = pillShape,
+            contentDescription = "Simulate wake",
+            modifier = Modifier.testTag("studio_simulate_wake"),
         ) {
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 40.dp)
-                    .obsidianPill(
-                        selected = isWakeSimulating,
-                        shape = pillShape,
-                        restingColor = ObsidianTokens.GlassScrim,
-                        restingBorderColor = ObsidianTokens.HairlineControl,
-                    )
-                    .padding(horizontal = 11.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = VitroIcons.Wake,
-                    contentDescription = "Simulate wake",
-                    tint = if (isWakeSimulating) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            Icon(
+                imageVector = VitroIcons.Wake,
+                contentDescription = null,
+                tint = if (isWakeSimulating) ObsidianTokens.TextPrimary else TopIconRestingTint,
+                modifier = Modifier.size(17.dp),
+            )
         }
 
-        Box(
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClick = onSimulateUnlock)
-                .testTag("studio_simulate_unlock"),
-            contentAlignment = Alignment.Center,
+        // Simulate unlock / lock toggle pill
+        GlassIconPillButton(
+            onClick = onSimulateUnlock,
+            selected = isUnlockSimulating,
+            pillShape = pillShape,
+            contentDescription = "Simulate unlock",
+            modifier = Modifier.testTag("studio_simulate_unlock"),
         ) {
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 40.dp)
-                    .obsidianPill(
-                        selected = isUnlockSimulating,
-                        shape = pillShape,
-                        restingColor = ObsidianTokens.GlassScrim,
-                        restingBorderColor = ObsidianTokens.HairlineControl,
-                    )
-                    .padding(horizontal = 11.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = VitroIcons.Unlock,
-                    contentDescription = "Simulate unlock",
-                    tint = if (isUnlockSimulating) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            Icon(
+                imageVector = VitroIcons.Unlock,
+                contentDescription = null,
+                tint = if (isUnlockSimulating) ObsidianTokens.TextPrimary else TopIconRestingTint,
+                modifier = Modifier.size(17.dp),
+            )
         }
 
+        // FPS diagnostics toggle pill
         Box(
             modifier = Modifier
-                .heightIn(min = 48.dp)
+                .heightIn(min = 44.dp)
                 .clickable(role = Role.Button, onClick = onToggleDiagnostics)
                 .testTag("studio_diagnostics_toggle")
                 .semantics { contentDescription = "Toggle diagnostics" },
@@ -525,21 +470,22 @@ private fun StudioTopBar(
         ) {
             Row(
                 modifier = Modifier
-                    .heightIn(min = 40.dp)
-                    .obsidianPill(
-                        selected = diagnosticsVisible,
+                    .height(38.dp)
+                    .clip(pillShape)
+                    .background(if (diagnosticsVisible) TopPillSelectedBg else TopPillBg, pillShape)
+                    .border(
+                        width = 1.dp,
+                        color = if (diagnosticsVisible) TopPillSelectedBorder else TopPillBorder,
                         shape = pillShape,
-                        restingColor = ObsidianTokens.GlassScrim,
-                        restingBorderColor = ObsidianTokens.HairlineControl,
                     )
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (diagnosticsVisible) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(5.dp)
                             .clip(CircleShape)
                             .background(ObsidianTokens.PrimaryCta),
                     )
@@ -553,6 +499,244 @@ private fun StudioTopBar(
                 )
             }
         }
+
+        // Hide/Show HUD eye icon pill
+        GlassIconPillButton(
+            onClick = onHideHud,
+            selected = false,
+            pillShape = pillShape,
+            contentDescription = "Hide controls",
+            modifier = Modifier.testTag("studio_hud_toggle"),
+        ) {
+            Icon(
+                imageVector = VitroIcons.Eye,
+                contentDescription = null,
+                tint = TopIconRestingTint,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GlassIconPillButton(
+    onClick: () -> Unit,
+    selected: Boolean,
+    pillShape: RoundedCornerShape,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(pillShape)
+                .background(if (selected) TopPillSelectedBg else TopPillBg, pillShape)
+                .border(
+                    width = 1.dp,
+                    color = if (selected) TopPillSelectedBorder else TopPillBorder,
+                    shape = pillShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun FloatingGlassBottomDock(
+    manifest: Manifest,
+    state: StudioState,
+    controlItems: List<StudioControlItem>,
+    selectedItem: StudioControlItem,
+    chromeAlpha: () -> Float,
+    onSelectControl: (StudioControlItem) -> Unit,
+    onSliderDragStateChanged: (Boolean) -> Unit,
+    onSelectBuiltInPreset: (String) -> Unit,
+    onSelectUserPreset: (String) -> Unit,
+    onResetAll: () -> Unit,
+    onFloatChanged: (String, Float) -> Unit,
+    onOpenColorPicker: (ParamSpec.ColorParam) -> Unit,
+    onBoolChanged: (String, Boolean) -> Unit,
+    onEnumChanged: (String, String) -> Unit,
+    onResetParam: (String) -> Unit,
+    onExposureChanged: (Float) -> Unit,
+    onResetExposure: () -> Unit,
+    onBloomIntensityChanged: (Float) -> Unit,
+    onResetBloomIntensity: () -> Unit,
+    onBloomThresholdChanged: (Float) -> Unit,
+    onResetBloomThreshold: () -> Unit,
+    onOpenSavePreset: () -> Unit,
+    onSetAsWallpaper: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .obsidianGlassChrome(
+                shape = RoundedCornerShape(24.dp),
+                containerColor = DockGlassBg,
+                borderColor = DockGlassBorder,
+                grainAlpha = 0.018f,
+                specularHighlight = true,
+                chromeAlpha = chromeAlpha,
+            )
+            // Absorb non-control taps on dock background so HUD does not accidentally hide.
+            .pointerInput(Unit) { detectTapGestures { } }
+            .padding(top = 8.dp, bottom = 10.dp)
+            .testTag("studio_bottom_dock"),
+    ) {
+        // Row 1: Contextual Single-Control Stage (stays at 1.0f alpha during float slider drag).
+        ActiveControlStage(
+            selectedItem = selectedItem,
+            manifest = manifest,
+            state = state,
+            chromeAlpha = chromeAlpha,
+            onSliderDragStateChanged = onSliderDragStateChanged,
+            onSelectBuiltInPreset = onSelectBuiltInPreset,
+            onSelectUserPreset = onSelectUserPreset,
+            onResetAll = onResetAll,
+            onFloatChanged = onFloatChanged,
+            onOpenColorPicker = onOpenColorPicker,
+            onBoolChanged = onBoolChanged,
+            onEnumChanged = onEnumChanged,
+            onResetParam = onResetParam,
+            onExposureChanged = onExposureChanged,
+            onResetExposure = onResetExposure,
+            onBloomIntensityChanged = onBloomIntensityChanged,
+            onResetBloomIntensity = onResetBloomIntensity,
+            onBloomThresholdChanged = onBloomThresholdChanged,
+            onResetBloomThreshold = onResetBloomThreshold,
+        )
+
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = DockInnerDivider,
+            modifier = Modifier
+                .padding(top = 4.dp, bottom = 6.dp)
+                .graphicsLayer { alpha = chromeAlpha() },
+        )
+
+        // Row 2: Snappy horizontal scrollable Parameter Wheel / Chip Strip.
+        ParameterWheelStrip(
+            items = controlItems,
+            selectedId = selectedItem.id,
+            manifest = manifest,
+            state = state,
+            onSelect = onSelectControl,
+            modifier = Modifier.graphicsLayer { alpha = chromeAlpha() },
+        )
+
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = DockInnerDivider,
+            modifier = Modifier
+                .padding(top = 8.dp, bottom = 8.dp)
+                .graphicsLayer { alpha = chromeAlpha() },
+        )
+
+        // Row 3: Compact Action Footer (Reset all + Save preset + Set as wallpaper).
+        StudioDockFooter(
+            isApplyingWallpaper = state.isApplyingWallpaper,
+            onResetAll = onResetAll,
+            onSavePreset = onOpenSavePreset,
+            onSetAsWallpaper = onSetAsWallpaper,
+            modifier = Modifier.graphicsLayer { alpha = chromeAlpha() },
+        )
+    }
+}
+
+@Composable
+private fun StudioDockFooter(
+    isApplyingWallpaper: Boolean,
+    onResetAll: () -> Unit,
+    onSavePreset: () -> Unit,
+    onSetAsWallpaper: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val actionShape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Compact Reset all icon button
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(actionShape)
+                .background(FooterSecondaryBg, actionShape)
+                .border(1.dp, TopPillBorder, actionShape)
+                .clickable(role = Role.Button, onClick = onResetAll)
+                .testTag("studio_reset_all")
+                .semantics { contentDescription = "Reset all" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = VitroIcons.Reset,
+                contentDescription = null,
+                tint = ObsidianTokens.TextPrimary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+
+        // Save preset button
+        OutlinedButton(
+            onClick = onSavePreset,
+            shape = actionShape,
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = FooterSecondaryBg,
+                contentColor = ObsidianTokens.TextPrimary,
+            ),
+            border = BorderStroke(1.dp, TopPillBorder),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+            modifier = Modifier
+                .weight(1f)
+                .height(42.dp)
+                .testTag("studio_save_preset"),
+        ) {
+            Text(
+                text = "Save preset",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        // Primary Set as wallpaper button
+        Button(
+            onClick = onSetAsWallpaper,
+            enabled = !isApplyingWallpaper,
+            shape = actionShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = ObsidianTokens.PrimaryCta,
+                contentColor = ObsidianTokens.OnPrimaryCta,
+                disabledContainerColor = ObsidianTokens.SurfaceElevated,
+                disabledContentColor = ObsidianTokens.TextMuted,
+            ),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+            modifier = Modifier
+                .weight(1.3f)
+                .height(42.dp)
+                .testTag("studio_set_wallpaper"),
+        ) {
+            Text(
+                text = if (isApplyingWallpaper) "Applying..." else "Set as wallpaper",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -561,18 +745,16 @@ private fun StatusBannerPill(
     banner: StudioStatusBanner,
     onDismiss: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(10.dp)
-    val borderColor = if (banner.isError) ObsidianTokens.Error else ObsidianTokens.HairlineBorderStrong
+    val shape = RoundedCornerShape(12.dp)
+    val borderColor = if (banner.isError) ObsidianTokens.Error else TopPillSelectedBorder
     val textColor = if (banner.isError) ObsidianTokens.ErrorText else ObsidianTokens.TextPrimary
     Row(
         modifier = Modifier
-            .obsidianGlass(
-                shape = shape,
-                containerColor = ObsidianTokens.GlassScrim,
-                borderColor = borderColor,
-            )
+            .clip(shape)
+            .background(TopPillBg, shape)
+            .border(1.dp, borderColor, shape)
             .clickable(role = Role.Button, onClick = onDismiss)
-            .heightIn(min = 48.dp)
+            .heightIn(min = 42.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("studio_status_banner"),
         verticalAlignment = Alignment.CenterVertically,
@@ -589,236 +771,13 @@ private fun StatusBannerPill(
 }
 
 @Composable
-private fun CompactControlsSheet(
-    manifest: Manifest,
-    state: StudioState,
-    expanded: Boolean,
-    maxHeight: androidx.compose.ui.unit.Dp,
-    onToggleExpanded: () -> Unit,
-    onSetExpanded: (Boolean) -> Unit,
-    onResetAll: () -> Unit,
-    onSelectBuiltInPreset: (String) -> Unit,
-    onFloatChanged: (String, Float) -> Unit,
-    onOpenColorPicker: (ParamSpec.ColorParam) -> Unit,
-    onBoolChanged: (String, Boolean) -> Unit,
-    onEnumChanged: (String, String) -> Unit,
-    onResetParam: (String) -> Unit,
-    onExposureChanged: (Float) -> Unit,
-    onResetExposure: () -> Unit,
-    onBloomIntensityChanged: (Float) -> Unit,
-    onResetBloomIntensity: () -> Unit,
-    onBloomThresholdChanged: (Float) -> Unit,
-    onResetBloomThreshold: () -> Unit,
-    onOpenSavePreset: () -> Unit,
-    onSetAsWallpaper: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var cumulativeDrag by remember { mutableFloatStateOf(0f) }
-    val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(max = maxHeight)
-            .obsidianGlass(
-                shape = sheetShape,
-                containerColor = Color(0xF509090B),
-                borderColor = ObsidianTokens.HairlineControl,
-                grainAlpha = 0.02f,
-            )
-            .navigationBarsPadding(),
-    ) {
-        // Collapsible drag / tap handle area
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(expanded) {
-                    detectVerticalDragGestures(
-                        onDragStart = { cumulativeDrag = 0f },
-                        onVerticalDrag = { _, dragAmount ->
-                            cumulativeDrag += dragAmount
-                            if (cumulativeDrag < -40f && !expanded) {
-                                onSetExpanded(true)
-                                cumulativeDrag = 0f
-                            } else if (cumulativeDrag > 40f && expanded) {
-                                onSetExpanded(false)
-                                cumulativeDrag = 0f
-                            }
-                        },
-                    )
-                },
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(ObsidianTokens.HairlineControl),
-                )
-            }
-            ControlsHeaderRow(
-                onResetAll = onResetAll,
-                resetEnabled = true,
-                trailing = {
-                    IconButton(
-                        onClick = onToggleExpanded,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("studio_sheet_toggle"),
-                    ) {
-                        Icon(
-                            imageVector = if (expanded) VitroIcons.ChevronDown else VitroIcons.ChevronUp,
-                            contentDescription = if (expanded) "Collapse controls" else "Expand controls",
-                            tint = ObsidianTokens.TextPrimary,
-                        )
-                    }
-                },
-            )
-        }
-
-        if (expanded) {
-            HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineSubtle)
-            Column(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-            ) {
-                ParamControls(
-                    manifest = manifest,
-                    state = state,
-                    onSelectBuiltInPreset = onSelectBuiltInPreset,
-                    onFloatChanged = onFloatChanged,
-                    onOpenColorPicker = onOpenColorPicker,
-                    onBoolChanged = onBoolChanged,
-                    onEnumChanged = onEnumChanged,
-                    onResetParam = onResetParam,
-                    onExposureChanged = onExposureChanged,
-                    onResetExposure = onResetExposure,
-                    onBloomIntensityChanged = onBloomIntensityChanged,
-                    onResetBloomIntensity = onResetBloomIntensity,
-                    onBloomThresholdChanged = onBloomThresholdChanged,
-                    onResetBloomThreshold = onResetBloomThreshold,
-                )
-            }
-        }
-
-        HorizontalDivider(thickness = 1.dp, color = ObsidianTokens.HairlineSubtle)
-        StudioActionFooter(
-            isApplyingWallpaper = state.isApplyingWallpaper,
-            onSavePreset = onOpenSavePreset,
-            onSetAsWallpaper = onSetAsWallpaper,
-        )
-    }
-}
-
-@Composable
-private fun ControlsHeaderRow(
-    onResetAll: () -> Unit,
-    resetEnabled: Boolean,
-    trailing: (@Composable () -> Unit)?,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = if (trailing == null) 8.dp else 4.dp, top = 2.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "Controls",
-            style = MaterialTheme.typography.titleMedium,
-            color = ObsidianTokens.TextPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(
-            onClick = onResetAll,
-            enabled = resetEnabled,
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .testTag("studio_reset_all"),
-        ) {
-            Text(
-                text = "Reset all",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (resetEnabled) ObsidianTokens.TextSecondary else ObsidianTokens.TextMuted,
-            )
-        }
-        trailing?.invoke()
-    }
-}
-
-@Composable
-private fun StudioActionFooter(
-    isApplyingWallpaper: Boolean,
-    onSavePreset: () -> Unit,
-    onSetAsWallpaper: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OutlinedButton(
-            onClick = onSavePreset,
-            shape = RoundedCornerShape(10.dp),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = ObsidianTokens.SurfaceElevated,
-                contentColor = ObsidianTokens.TextPrimary,
-            ),
-            border = BorderStroke(1.dp, ObsidianTokens.HairlineControl),
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .testTag("studio_save_preset"),
-        ) {
-            Text(
-                text = "Save preset",
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Button(
-            onClick = onSetAsWallpaper,
-            enabled = !isApplyingWallpaper,
-            shape = RoundedCornerShape(10.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = ObsidianTokens.PrimaryCta,
-                contentColor = ObsidianTokens.OnPrimaryCta,
-                disabledContainerColor = ObsidianTokens.SurfaceElevated,
-                disabledContentColor = ObsidianTokens.TextMuted,
-            ),
-            modifier = Modifier
-                .weight(1.25f)
-                .heightIn(min = 48.dp)
-                .testTag("studio_set_wallpaper"),
-        ) {
-            Text(
-                text = if (isApplyingWallpaper) "Applying..." else "Set as wallpaper",
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
 private fun LoadingOverlay(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .obsidianGlass(
                 shape = RoundedCornerShape(14.dp),
-                containerColor = ObsidianTokens.GlassScrim,
-                borderColor = ObsidianTokens.HairlineControl,
+                containerColor = TopPillBg,
+                borderColor = TopPillBorder,
             )
             .padding(20.dp),
     ) {
@@ -841,8 +800,8 @@ private fun LoadErrorOverlay(
             .padding(horizontal = 24.dp)
             .obsidianGlass(
                 shape = RoundedCornerShape(14.dp),
-                containerColor = ObsidianTokens.GlassScrim,
-                borderColor = ObsidianTokens.HairlineBorderStrong,
+                containerColor = DockGlassBg,
+                borderColor = TopPillSelectedBorder,
             )
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -991,4 +950,19 @@ internal fun defaultLaunchWallpaperPicker(context: Context) {
     }
 }
 
+private val TopPillBg = Color(0x880B0D12)
+private val TopPillBorder = Color(0x24FFFFFF) // 14% white
+private val TopPillSelectedBg = Color(0xBF222633)
+private val TopPillSelectedBorder = Color(0x4DFFFFFF) // 30% white
+private val TopIconRestingTint = Color(0xFFD4D7E0)
+
+private val DockGlassBg = Color(0x920B0D12)
+private val DockGlassBorder = Color(0x24FFFFFF) // 14% white
+private val DockInnerDivider = Color(0x17FFFFFF) // 9% white
+private val FooterSecondaryBg = Color(0x66191C26)
+
+private const val SLIDER_GHOST_ALPHA: Float = 0.12f
+private const val SLIDER_GHOST_ANIM_MS: Int = 180
+private const val HUD_SHOW_ANIM_MS: Int = 200
+private const val HUD_HIDE_ANIM_MS: Int = 180
 private const val STATUS_BANNER_AUTO_DISMISS_MS: Long = 2_800L

@@ -162,6 +162,8 @@ data class StudioState(
     val sourcePresetId: String? = null,
     val sourcePresetName: String? = null,
     val selectedBuiltInPresetName: String? = null,
+    val selectedUserPresetId: String? = null,
+    val userPresets: List<UserPreset> = emptyList(),
     /**
      * Canonical in-memory parameter values keyed by `param.id`.
      * Enum values are strictly stored by option label, colors as uppercase `#RRGGBB`.
@@ -350,6 +352,7 @@ class StudioViewModel(
                 val preset = initialPresetId?.let { pid ->
                     presetStore.get(pid)?.takeIf { it.packageId == packageId }
                 }
+                val packageUserPresets = presetStore.listForPackage(packageId)
                 LoadedStudioData(
                     manifest = installed.manifest,
                     loadedPackage = pkg,
@@ -357,6 +360,7 @@ class StudioViewModel(
                     autoBattery = settings.autoBattery,
                     gyroSensitivity = settings.gyroSensitivity,
                     preset = preset,
+                    userPresets = packageUserPresets,
                 )
             }
 
@@ -393,6 +397,8 @@ class StudioViewModel(
                 sourcePresetId = loaded.preset?.id,
                 sourcePresetName = loaded.preset?.name,
                 selectedBuiltInPresetName = null,
+                selectedUserPresetId = loaded.preset?.id,
+                userPresets = loaded.userPresets,
                 values = initialValues,
                 postOverrides = initialPost,
                 userTier = loaded.userTier,
@@ -455,6 +461,7 @@ class StudioViewModel(
             state.copy(
                 postOverrides = state.postOverrides.copy(exposure = quantized),
                 selectedBuiltInPresetName = null,
+                selectedUserPresetId = null,
             )
         }
         if (manifest.id.isNotEmpty()) {
@@ -473,6 +480,7 @@ class StudioViewModel(
             state.copy(
                 postOverrides = state.postOverrides.copy(bloomIntensity = quantized),
                 selectedBuiltInPresetName = null,
+                selectedUserPresetId = null,
             )
         }
         pushRenderConfig()
@@ -489,6 +497,7 @@ class StudioViewModel(
             state.copy(
                 postOverrides = state.postOverrides.copy(bloomThreshold = quantized),
                 selectedBuiltInPresetName = null,
+                selectedUserPresetId = null,
             )
         }
         pushRenderConfig()
@@ -502,21 +511,33 @@ class StudioViewModel(
 
     fun resetExposure() {
         _uiState.update { state ->
-            state.copy(postOverrides = state.postOverrides.copy(exposure = null))
+            state.copy(
+                postOverrides = state.postOverrides.copy(exposure = null),
+                selectedBuiltInPresetName = null,
+                selectedUserPresetId = null,
+            )
         }
         pushRenderConfig()
     }
 
     fun resetBloomIntensity() {
         _uiState.update { state ->
-            state.copy(postOverrides = state.postOverrides.copy(bloomIntensity = null))
+            state.copy(
+                postOverrides = state.postOverrides.copy(bloomIntensity = null),
+                selectedBuiltInPresetName = null,
+                selectedUserPresetId = null,
+            )
         }
         pushRenderConfig()
     }
 
     fun resetBloomThreshold() {
         _uiState.update { state ->
-            state.copy(postOverrides = state.postOverrides.copy(bloomThreshold = null))
+            state.copy(
+                postOverrides = state.postOverrides.copy(bloomThreshold = null),
+                selectedBuiltInPresetName = null,
+                selectedUserPresetId = null,
+            )
         }
         pushRenderConfig()
     }
@@ -528,6 +549,7 @@ class StudioViewModel(
                 values = buildCanonicalValues(manifest, builtInPreset = null, overrides = null),
                 postOverrides = PostOverrides(),
                 selectedBuiltInPresetName = null,
+                selectedUserPresetId = null,
             )
         }
         pushRenderConfig()
@@ -541,6 +563,28 @@ class StudioViewModel(
                 values = buildCanonicalValues(manifest, builtInPreset = preset, overrides = null),
                 postOverrides = PostOverrides(),
                 selectedBuiltInPresetName = preset.name,
+                selectedUserPresetId = null,
+            )
+        }
+        pushRenderConfig()
+    }
+
+    fun applyUserPreset(presetId: String) {
+        val current = _uiState.value
+        val manifest = current.manifest ?: return
+        val preset = current.userPresets.firstOrNull { it.id == presetId } ?: return
+        _uiState.update { state ->
+            state.copy(
+                values = buildCanonicalValues(
+                    manifest = manifest,
+                    builtInPreset = null,
+                    overrides = preset.uniformOverrides,
+                ),
+                postOverrides = sanitizePostOverrides(manifest, preset.post),
+                sourcePresetId = preset.id,
+                sourcePresetName = preset.name,
+                selectedBuiltInPresetName = null,
+                selectedUserPresetId = preset.id,
             )
         }
         pushRenderConfig()
@@ -616,10 +660,14 @@ class StudioViewModel(
             result.fold(
                 onSuccess = { saved ->
                     _uiState.update { state ->
+                        val updatedUserPresets = listOf(saved) + state.userPresets.filterNot { it.id == saved.id }
                         state.copy(
                             isSavingPreset = false,
                             sourcePresetId = saved.id,
                             sourcePresetName = saved.name,
+                            selectedBuiltInPresetName = null,
+                            selectedUserPresetId = saved.id,
+                            userPresets = updatedUserPresets,
                             statusBanner = StudioStatusBanner("Saved preset \"${saved.name}\"."),
                         )
                     }
@@ -711,6 +759,7 @@ class StudioViewModel(
             state.copy(
                 values = updated,
                 selectedBuiltInPresetName = null,
+                selectedUserPresetId = null,
             )
         }
         pushRenderConfig()
@@ -756,6 +805,7 @@ class StudioViewModel(
         val autoBattery: Boolean,
         val gyroSensitivity: Float,
         val preset: UserPreset?,
+        val userPresets: List<UserPreset>,
     )
 
     companion object {

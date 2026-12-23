@@ -161,6 +161,34 @@ object VitroIcons {
         }
     }
 
+    val Eye: ImageVector by lazy {
+        strokeIcon("Eye") {
+            moveTo(2.5f, 12f)
+            curveTo(4.8f, 7.6f, 8.1f, 5.5f, 12f, 5.5f)
+            curveTo(15.9f, 5.5f, 19.2f, 7.6f, 21.5f, 12f)
+            curveTo(19.2f, 16.4f, 15.9f, 18.5f, 12f, 18.5f)
+            curveTo(8.1f, 18.5f, 4.8f, 16.4f, 2.5f, 12f)
+            close()
+            circlePath(12f, 12f, 3f)
+        }
+    }
+
+    val EyeOff: ImageVector by lazy {
+        strokeIcon("EyeOff") {
+            moveTo(3f, 3f); lineTo(21f, 21f)
+            moveTo(10.6f, 5.7f)
+            curveTo(11.1f, 5.57f, 11.54f, 5.5f, 12f, 5.5f)
+            curveTo(15.9f, 5.5f, 19.2f, 7.6f, 21.5f, 12f)
+            curveTo(20.6f, 13.7f, 19.5f, 15.1f, 18.2f, 16.1f)
+            moveTo(6.3f, 7.6f)
+            curveTo(4.7f, 8.7f, 3.4f, 10.2f, 2.5f, 12f)
+            curveTo(4.8f, 16.4f, 8.1f, 18.5f, 12f, 18.5f)
+            curveTo(13.5f, 18.5f, 14.9f, 18.2f, 16.2f, 17.6f)
+            moveTo(9.9f, 9.9f)
+            arcToRelative(3f, 3f, 0f, isMoreThanHalf = false, isPositiveArc = false, 4.2f, 4.2f)
+        }
+    }
+
     private fun strokeIcon(
         name: String,
         strokeWidth: Float = 1.6f,

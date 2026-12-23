@@ -15,6 +15,8 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import kotlin.random.Random
 
@@ -74,6 +76,60 @@ fun Modifier.obsidianGlass(
         }
     }
     .border(width = 1.dp, color = borderColor, shape = shape)
+
+/**
+ * Translucent obsidian glass chrome whose background fill, grain, top specular highlight, and
+ * 1 dp hairline border modulate smoothly by [chromeAlpha] during draw without altering child
+ * content opacity (used by Studio's floating dock when auto-ghosting during slider drags).
+ */
+fun Modifier.obsidianGlassChrome(
+    shape: Shape = RoundedCornerShape(24.dp),
+    containerColor: Color = Color(0x940B0D12),
+    borderColor: Color = Color.White.copy(alpha = 0.14f),
+    grainAlpha: Float = 0.02f,
+    specularHighlight: Boolean = true,
+    chromeAlpha: () -> Float = { 1f },
+): Modifier = this
+    .clip(shape)
+    .drawWithCache {
+        val brush = ShaderBrush(
+            ImageShader(
+                image = GrainTexture.bitmap,
+                tileModeX = TileMode.Repeated,
+                tileModeY = TileMode.Repeated,
+            ),
+        )
+        val borderWidthPx = 1.dp.toPx()
+        val insetPx = 16.dp.toPx().coerceAtMost(size.width * 0.25f)
+        val highlightY = borderWidthPx + 0.5f
+        val outline = shape.createOutline(size, layoutDirection, this)
+        onDrawBehind {
+            val scale = chromeAlpha().coerceIn(0f, 1f)
+            if (scale <= 0.001f) return@onDrawBehind
+            drawOutline(
+                outline = outline,
+                color = containerColor.copy(alpha = containerColor.alpha * scale),
+            )
+            if (grainAlpha > 0f) {
+                drawRect(brush = brush, alpha = grainAlpha * scale)
+            }
+            if (specularHighlight && size.width > insetPx * 2f) {
+                drawLine(
+                    color = ObsidianTokens.SpecularHighlight.copy(
+                        alpha = ObsidianTokens.SpecularHighlight.alpha * scale,
+                    ),
+                    start = Offset(insetPx, highlightY),
+                    end = Offset(size.width - insetPx, highlightY),
+                    strokeWidth = 1f,
+                )
+            }
+            drawOutline(
+                outline = outline,
+                color = borderColor.copy(alpha = borderColor.alpha * scale),
+                style = Stroke(width = borderWidthPx),
+            )
+        }
+    }
 
 /**
  * Elevated smoky obsidian glass active pill replacing harsh solid white fills on segmented
