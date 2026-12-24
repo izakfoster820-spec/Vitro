@@ -15,8 +15,8 @@ uniform int   uQuality;
 // ---- v1.1 slot textures ----
 uniform sampler2D uTex0; // bg.webp      (1152x1664 sRGB RGBA: opaque RGB sky/ocean, zero premultiply loss)
 uniform sampler2D uTex1; // pier.webp    (1205x931  sRGB RGBA: rigid pier with clean planks under tail)
-uniform sampler2D uTex2; // cat.webp     (213x405   sRGB RGBA: cat sprite with soft whiskers)
-uniform sampler2D uTex3; // catmask.webp (213x405   linear RGBA: R=breath, G=earL, B=tail, A=earR)
+uniform sampler2D uTex2; // cat.webp     (293x449   sRGB RGBA: cat sprite with wide tail pad & soft whiskers)
+uniform sampler2D uTex3; // catmask.webp (293x449   linear RGBA: R=breath, G=earL, B=tail, A=earR)
 
 // ---- Package params (exact match with manifest.json) ----
 uniform float pStarTwinkle;
@@ -40,11 +40,12 @@ const float HORIZON_V  = 0.560640;
 const float BG_TOP_V   = 0.187500;
 const float BG_INV_H   = 1.0 / (1.0 - 0.187500);
 const vec4  PIER_RECT  = vec4(0.101190, 0.653646, 0.898148, 1.000000);
-const vec4  CAT_RECT   = vec4(0.441799, 0.573289, 0.582672, 0.723958);
+const vec4  CAT_RECT   = vec4(0.417989, 0.570312, 0.611772, 0.737351);
 const vec2  CAT_SIZE   = vec2(CAT_RECT.z - CAT_RECT.x, CAT_RECT.w - CAT_RECT.y);
 const vec2  PIER_SIZE  = vec2(PIER_RECT.z - PIER_RECT.x, PIER_RECT.w - PIER_RECT.y);
-const vec2  TAIL_ROOT_LOCAL = vec2(0.44131, 0.66419);
-const float CAT_ASPECT = 213.0 / 405.0;
+const vec2  TAIL_ROOT_LOCAL = vec2(0.44369, 0.61693);
+const vec2  HEAD_PIVOT_LOCAL = vec2(0.42321, 0.24053);
+const float CAT_ASPECT = 293.0 / 449.0;
 const highp float TAU = 6.2831853;
 
 float hash21(vec2 p) {
@@ -69,14 +70,14 @@ float starLayer(highp vec2 uv, float scale, float densityThresh, float phase, fl
     return core * (0.28 + 0.95 * mag * mag) * max(tw, 0.15);
 }
 
-highp vec2 rotAroundTail(highp vec2 localUv, float angle) {
-    highp vec2 d = localUv - TAIL_ROOT_LOCAL;
+highp vec2 rotAroundPivot(highp vec2 localUv, vec2 pivot, float angle) {
+    highp vec2 d = localUv - pivot;
     d.x *= CAT_ASPECT;
     float c = cos(angle);
     float s = sin(angle);
     highp vec2 r = vec2(d.x * c - d.y * s, d.x * s + d.y * c);
     r.x /= CAT_ASPECT;
-    return TAIL_ROOT_LOCAL + r;
+    return pivot + r;
 }
 
 void main() {
@@ -113,6 +114,19 @@ void main() {
     float twitchLeft  = twitchEnv * (1.0 - float(earIdx));
     float twitchRight = twitchEnv * float(earIdx);
 
+    // Non-repeating periodic head tilt / look-around (~7.2-11.2s between tilts, hold 1.5-2.0s, +-4.2..5.8 deg)
+    highp float headCycleLen = 9.2;
+    highp float headIdx = floor(uTime / headCycleLen);
+    highp float headT = mod(uTime, headCycleLen);
+    float hRand = hash21(vec2(headIdx, 19.7));
+    float hRand2 = hash21(vec2(headIdx, 47.3));
+    float hStart = 1.2 + 2.0 * hRand;
+    float hHold = 1.5 + 0.5 * hRand2;
+    float hEnv = smoothstep(hStart, hStart + 0.75, float(headT))
+               * (1.0 - smoothstep(hStart + 0.75 + hHold, hStart + 1.60 + hHold, float(headT)));
+    float hDir = (mod(headIdx, 2.0) < 0.5) ? 1.0 : -1.0;
+    float headTilt = hEnv * hDir * (0.073 + 0.028 * hRand2); // +-4.2..5.8 deg in rad
+
     vec2 gyro = clamp(uGyro, vec2(-1.0), vec2(1.0)) * pGyroStrength;
     vec2 phys = clamp(uPhysics, vec2(-1.0), vec2(1.0));
     float shakeE = pow(max(length(phys), 0.0), 0.65) * pShakeResponse;
@@ -142,15 +156,28 @@ void main() {
         highp vec2 cUv = catLocal;
         cUv.y -= sin(phBreath) * 0.0062 * catLife * cm.r;
 
+        // Periodic head tilt / look-around around neck pivot + tiny shake alert perk (zero extra taps)
+        float headW = smoothstep(0.275, 0.195, float(catLocal.y));
+        if (headW > 0.002) {
+            float shakeHead = phys.x * 0.045 * pShakeResponse;
+            float headAngle = (headTilt * catLife + shakeHead) * headW;
+            cUv = mix(cUv, rotAroundPivot(cUv, HEAD_PIVOT_LOCAL, headAngle), headW);
+            cUv.x -= (headTilt * 0.055 * catLife) * headW;
+            cUv.y += min(length(phys), 1.0) * 0.004 * pShakeResponse * headW;
+        }
+
         // Crisp periodic ear twitch strictly localized at tips
         cUv.x += (twitchLeft * cm.g - twitchRight * cm.a) * 0.022 * catLife;
         cUv.y -= (twitchLeft * cm.g + twitchRight * cm.a) * 0.014 * catLife;
 
-        // Tail sway anchored firmly at tail root (0 on root and seated body)
-        float tailSway = (sin(phTail) * 0.052 + sin(phTail * 0.47 + 1.2) * 0.024) * catLife
-                       + phys.x * pShakeResponse * 0.095;
+        // Wider lazy S-curve tail sway with traveling phase lag, firmly anchored at tail root
         if (cm.b > 0.004) {
-            cUv = mix(cUv, rotAroundTail(cUv, tailSway * cm.b), smoothstep(0.0, 0.08, cm.b));
+            float tailLag = cm.b * 1.45;
+            float lazyTail = (sin(phTail - tailLag) * 0.125
+                            + sin(phTail * 0.53 + 1.1 - tailLag * 0.7) * 0.045) * catLife;
+            float shakeTail = phys.x * pShakeResponse * (0.145 + 0.045 * sin(phTail * 2.2 - tailLag));
+            float tailAngle = clamp((lazyTail + shakeTail) * cm.b, -0.32, 0.32);
+            cUv = mix(cUv, rotAroundPivot(cUv, TAIL_ROOT_LOCAL, tailAngle), smoothstep(0.0, 0.06, cm.b));
         }
 
         vec4 catTex = texture(uTex2, clamp(cUv, vec2(0.001), vec2(0.999)));
