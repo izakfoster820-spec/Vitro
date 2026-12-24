@@ -1,0 +1,214 @@
+{
+  "schema": 1,
+  "id": "silent-shore",
+  "name": "Silent Shore",
+  "version": "1.0.0",
+  "author": "Vitro",
+  "description": "Ultra-lightweight single-pass 2D night ocean scene with OLED black sky, twinkling Milky Way stars, horizontal gyro moonlight reflection, rigid wooden pier, lateral ripples with shake response, and anchored cat breathing, ear twitch, and tail sway.",
+  "license": "MIT",
+  "post": {
+    "exposure": 1.0,
+    "tonemap": "aces",
+    "bloom": {
+      "enabled": false,
+      "threshold": 1.0,
+      "knee": 0.5,
+      "intensity": 0.0,
+      "radius": 0.85
+    }
+  },
+  "textures": [
+    {
+      "slot": 0,
+      "path": "assets/bg.webp",
+      "colorSpace": "srgb",
+      "filter": "linear",
+      "wrap": "clamp",
+      "mipmaps": false
+    },
+    {
+      "slot": 1,
+      "path": "assets/pier.webp",
+      "colorSpace": "srgb",
+      "filter": "linear",
+      "wrap": "clamp",
+      "mipmaps": false
+    },
+    {
+      "slot": 2,
+      "path": "assets/cat.webp",
+      "colorSpace": "srgb",
+      "filter": "linear",
+      "wrap": "clamp",
+      "mipmaps": false
+    },
+    {
+      "slot": 3,
+      "path": "assets/catmask.webp",
+      "colorSpace": "linear",
+      "filter": "linear",
+      "wrap": "clamp",
+      "mipmaps": false
+    }
+  ],
+  "params": [
+    {
+      "id": "pStarTwinkle",
+      "type": "float",
+      "label": "Star twinkle",
+      "group": "Sky",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pStarDensity",
+      "type": "float",
+      "label": "Star density",
+      "group": "Sky",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pSkyBrightness",
+      "type": "float",
+      "label": "Sky brightness",
+      "group": "Sky",
+      "default": 1.0,
+      "min": 0.4,
+      "max": 1.8,
+      "step": 0.05
+    },
+    {
+      "id": "pMoonReflection",
+      "type": "float",
+      "label": "Moon reflection",
+      "group": "Sky",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pWaveSpeed",
+      "type": "float",
+      "label": "Ripple speed",
+      "group": "Ocean",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.5,
+      "step": 0.05
+    },
+    {
+      "id": "pWaveStrength",
+      "type": "float",
+      "label": "Wave strength",
+      "group": "Ocean",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pGyroStrength",
+      "type": "float",
+      "label": "Gyro parallax",
+      "group": "Motion & Sensors",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pShakeResponse",
+      "type": "float",
+      "label": "Shake response",
+      "group": "Motion & Sensors",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pCatMotion",
+      "type": "float",
+      "label": "Cat motion",
+      "group": "Motion & Sensors",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pMotionPreset",
+      "type": "enum",
+      "label": "Motion preset",
+      "group": "Motion & Sensors",
+      "default": "Calm",
+      "options": ["Still", "Calm", "Flow"]
+    },
+    {
+      "id": "pExposure",
+      "type": "float",
+      "label": "Exposure",
+      "group": "Display",
+      "default": 1.0,
+      "min": 0.5,
+      "max": 1.6,
+      "step": 0.05
+    }
+  ],
+  "presets": [
+    {
+      "name": "SilentNight",
+      "values": {
+        "pStarTwinkle": 1.0,
+        "pStarDensity": 1.0,
+        "pSkyBrightness": 1.0,
+        "pMoonReflection": 1.0,
+        "pWaveSpeed": 1.0,
+        "pWaveStrength": 1.0,
+        "pGyroStrength": 1.0,
+        "pShakeResponse": 1.0,
+        "pCatMotion": 1.0,
+        "pMotionPreset": "Calm",
+        "pExposure": 1.0
+      }
+    },
+    {
+      "name": "StillWater",
+      "values": {
+        "pStarTwinkle": 0.65,
+        "pStarDensity": 0.85,
+        "pSkyBrightness": 0.92,
+        "pMoonReflection": 0.9,
+        "pWaveSpeed": 0.35,
+        "pWaveStrength": 0.4,
+        "pGyroStrength": 0.7,
+        "pShakeResponse": 0.6,
+        "pCatMotion": 0.65,
+        "pMotionPreset": "Still",
+        "pExposure": 0.95
+      }
+    },
+    {
+      "name": "MoonlitBreeze",
+      "values": {
+        "pStarTwinkle": 1.35,
+        "pStarDensity": 1.25,
+        "pSkyBrightness": 1.15,
+        "pMoonReflection": 1.28,
+        "pWaveSpeed": 1.45,
+        "pWaveStrength": 1.3,
+        "pGyroStrength": 1.25,
+        "pShakeResponse": 1.35,
+        "pCatMotion": 1.2,
+        "pMotionPreset": "Flow",
+        "pExposure": 1.06
+      }
+    }
+  ]
+}
