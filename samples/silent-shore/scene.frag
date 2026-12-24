@@ -34,24 +34,25 @@ uniform float pExposure;
 in vec2 vUv;
 out vec4 fragColor;
 
-// ---- Artwork layout constants (from tools/layout.json, top-down UV: v=0 top, v=1 bottom) ----
-const float ART_ASPECT = 1512.0 / 2688.0;
-const float HORIZON_V  = 0.560640;
-const float BG_TOP_V   = 0.187500;
-const float BG_INV_H   = 1.0 / (1.0 - 0.187500);
-const vec4  PIER_RECT       = vec4(0.101190, 0.653646, 0.898148, 1.000000);
-const vec4  BODY_RECT       = vec4(0.436508, 0.573289, 0.563492, 0.692336);
-const vec2  BODY_SIZE       = vec2(BODY_RECT.z - BODY_RECT.x, BODY_RECT.w - BODY_RECT.y);
-const vec2  PIER_SIZE       = vec2(PIER_RECT.z - PIER_RECT.x, PIER_RECT.w - PIER_RECT.y);
-const float BODY_ATLAS_U    = 192.0 / 272.0;
-const vec4  TAIL_ATLAS_RECT = vec4(0.794118, 0.062500, 1.000000, 0.656250);
-const vec2  TAIL_ROOT_ART   = vec2(0.500000, 0.671875);
-const float TAIL_LEN_PX     = 158.0;
-const float TAIL_LEN_V      = TAIL_LEN_PX / 2688.0;
-const float TAIL_X_SCALE    = 1512.0 / TAIL_LEN_PX;
-const vec2  HEAD_PIVOT_LOCAL = vec2(0.50000, 0.31250);
-const float BODY_ASPECT     = 192.0 / 320.0;
-const highp float TAU = 6.2831853;
+// ---- Artwork layout constants (highp prevents Mali-G57 FP16 drift between pier, cat & tail) ----
+const highp float ART_ASPECT = 1512.0 / 2688.0;
+const highp float HORIZON_V  = 0.560640;
+const highp float BG_TOP_V   = 0.187500;
+const highp float BG_INV_H   = 1.0 / (1.0 - 0.187500);
+const highp vec4  PIER_RECT       = vec4(0.101190, 0.653646, 0.898148, 1.000000);
+const highp vec4  BODY_RECT       = vec4(0.436508, 0.573289, 0.563492, 0.692336);
+const highp vec2  BODY_SIZE       = vec2(BODY_RECT.z - BODY_RECT.x, BODY_RECT.w - BODY_RECT.y);
+const highp vec2  PIER_SIZE       = vec2(PIER_RECT.z - PIER_RECT.x, PIER_RECT.w - PIER_RECT.y);
+const highp float BODY_ATLAS_U    = 192.0 / 272.0;
+const highp vec4  TAIL_ATLAS_RECT = vec4(0.794118, 0.062500, 1.000000, 0.656250);
+const highp vec2  TAIL_ROOT_ART   = vec2(0.500000, 1799.0 / 2688.0); // 10px tucked behind rump y=1809
+const highp float TAIL_LEN_PX     = 128.0; // ~0.81x reach so tail rests across upper 2-2.5 planks
+const highp float TAIL_LEN_V      = TAIL_LEN_PX / 2688.0;
+const highp float TAIL_X_SCALE    = 1512.0 / TAIL_LEN_PX;
+const highp vec2  HEAD_PIVOT_LOCAL = vec2(0.50000, 0.31250);
+const highp float BODY_ASPECT     = 192.0 / 320.0;
+const highp float TAU             = 6.2831853;
+const highp float TAIL_OMEGA      = TAU / 8.5; // slow 8.5s lazy feline period
 
 float hash21(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -85,16 +86,21 @@ highp vec2 rotAroundPivot(highp vec2 localUv, vec2 pivot, float angle) {
     return pivot + r;
 }
 
-// Analytical traveling-wave rope spine: returns vec2(xSpine, dxSpine/dy)
-vec2 evalTailSpine(float y, float ph, float a1, float a2, float aShake) {
+// Smooth soft saturation (eliminates hard clamp() snap walls; guarded against FP16 exp overflow)
+float softSat(float x, float maxAmp) {
+    float t = clamp(x / max(maxAmp, 1e-4), -4.0, 4.0);
+    return maxAmp * tanh(t);
+}
+
+// Analytical pure-sine traveling-wave rope spine (k = 1.25 rad lazy S-curve): returns vec2(xSpine, dx/dy)
+vec2 evalTailSpine(float y, float ph, float a1, float aShake) {
     float yc = max(y, 1e-4);
     float yP = pow(yc, 1.35);
     float dyP = 1.35 * pow(yc, 0.35);
-    float ph1 = ph - 3.05 * yc;
-    float ph2 = ph * 0.52 + 1.1 - 5.40 * yc;
-    float phS = -2.60 * yc;
-    float baseWave = a1 * sin(ph1) + a2 * sin(ph2) + aShake * sin(phS);
-    float dWave = -3.05 * a1 * cos(ph1) - 5.40 * a2 * cos(ph2) - 2.60 * aShake * cos(phS);
+    float ph1 = ph - 1.25 * yc;
+    float phS = -1.10 * yc;
+    float baseWave = a1 * sin(ph1) + aShake * sin(phS);
+    float dWave = -1.25 * a1 * cos(ph1) - 1.10 * aShake * cos(phS);
     return vec2(yP * baseWave, dyP * baseWave + yP * dWave);
 }
 
@@ -118,7 +124,7 @@ void main() {
     highp float motionRate = (pMotionPreset == 0) ? 0.0 : ((pMotionPreset == 1) ? 1.0 : 1.65);
     float motionAmt = float(motionRate);
     float phBreath = float(mod(uTime * 1.48 * max(motionRate, 0.0), TAU));
-    float phTail   = float(mod(uTime * 1.12 * max(motionRate, 0.0), TAU));
+    float phTail   = float(mod(uTime * TAIL_OMEGA * max(motionRate, 0.0), TAU));
     float phStar1  = float(mod(uTime * (0.90 + 0.55 * pStarTwinkle), TAU));
     float phStar2  = float(mod(uTime * (1.42 + 0.65 * pStarTwinkle), TAU));
 
@@ -204,27 +210,26 @@ void main() {
         }
     }
 
-    // ---- STAGE 1b: TRAVELING-WAVE ROPE TAIL (tight ~1.2% bbox; zero loops, Frenet constant width) ----
+    // ---- STAGE 1b: TRAVELING-WAVE ROPE TAIL (locked to exact pier fgUv; generous +50px safety bbox) ----
     float tailShadow = 0.0;
-    float tpx = float(fgUv.x - TAIL_ROOT_ART.x) * TAIL_X_SCALE;
-    float tpy = float(fgUv.y - TAIL_ROOT_ART.y) / TAIL_LEN_V;
-    if (abs(tpx) <= 1.05 && tpy >= -0.04 && tpy <= 1.12) {
-        float yEval = clamp(tpy, 0.0, 1.15);
-        float tailPh = (pMotionPreset == 0) ? 0.75 : phTail;
-        float a1 = (pMotionPreset == 0) ? 0.28 : (0.42 * catLife);
-        float a2 = (pMotionPreset == 0) ? 0.07 : (0.11 * catLife);
-        float aShake = clamp(phys.x * pShakeResponse, -1.0, 1.0) * 0.24;
+    highp float tpx = (fgUv.x - TAIL_ROOT_ART.x) * TAIL_X_SCALE;
+    highp float tpy = (fgUv.y - TAIL_ROOT_ART.y) / TAIL_LEN_V;
+    if (abs(tpx) <= 1.40 && tpy >= -0.06 && tpy <= 1.40) {
+        float yEval = clamp(float(tpy), 0.0, 1.35);
+        float tailPh = (pMotionPreset == 0) ? 0.85 : phTail;
+        float a1 = (pMotionPreset == 0) ? 0.30 : softSat(0.48 * catLife, 0.68);
+        float aShake = softSat(phys.x * pShakeResponse * 0.132, 0.18);
 
-        vec2 sp = evalTailSpine(yEval, tailPh, a1, a2, aShake);
-        vec2 spMid = evalTailSpine(yEval * 0.5, tailPh, a1, a2, aShake);
-        // 2-point Simpson arc-length integral keeps tail length constant across full swing
-        float dsMid = sqrt(1.0 + spMid.y * spMid.y);
-        float dsEnd = sqrt(1.0 + sp.y * sp.y);
-        float s = tpy * ((1.0 + 4.0 * dsMid + dsEnd) * (1.0 / 6.0));
+        vec2 sp = evalTailSpine(yEval, tailPh, a1, aShake);
+        vec2 spMid = evalTailSpine(yEval * 0.5, tailPh, a1, aShake);
+        // Gentle bounded arc-length compensation (prevents plunge at center or snap on reversal)
+        float sl2 = min(sp.y * sp.y, 1.4);
+        float slMid2 = min(spMid.y * spMid.y, 1.4);
+        float s = float(tpy) * (1.0 + 0.18 * (0.65 * slMid2 + 0.35 * sl2));
         // Exact Frenet normal distance preserves 100% constant tail thickness at every slope
         float invNorm = inversesqrt(1.0 + sp.y * sp.y);
-        float perpDist = (tpx - sp.x) * invNorm;
-        float tailU = 0.5 + perpDist * (TAIL_LEN_PX / 56.0);
+        float perpDist = (float(tpx) - sp.x) * invNorm;
+        float tailU = 0.5 + perpDist * (float(TAIL_LEN_PX) / 56.0);
 
         if (tailU >= 0.01 && tailU <= 0.99 && s >= 0.0 && s <= 1.02) {
             highp vec2 tUv = vec2(
@@ -234,7 +239,10 @@ void main() {
             vec4 tailTex = texture(uTex2, tUv);
             if (tailTex.a > 0.004) {
                 float tRim = max(tailTex.r, max(tailTex.g, tailTex.b));
-                vec3 tailCol = tailTex.rgb * (1.0 + 0.14 * smoothstep(0.04, 0.22, tRim) * pMoonReflection);
+                // Subtle silver moonlight rim reinforcement on moon-facing right edge (keeps tail readable on dark left planks)
+                float rightEdgeRim = smoothstep(0.54, 0.72, tailU) * (1.0 - smoothstep(0.72, 0.82, tailU));
+                vec3 tailCol = tailTex.rgb * (1.0 + 0.18 * smoothstep(0.03, 0.20, tRim) * pMoonReflection)
+                             + vec3(0.028, 0.038, 0.056) * rightEdgeRim * (0.45 + 0.55 * pMoonReflection) * tailTex.a;
                 tailCol *= (0.94 + 0.06 * pSkyBrightness) * expScale;
                 // Blend tail seamlessly UNDER the rounded rump edge
                 float invA = 1.0 - fgAlpha;
@@ -249,10 +257,11 @@ void main() {
             }
         }
 
-        // Grounded soft contact shadow resting on pier planks (offset down-left from upper-right moon)
-        float shPerp = ((tpx + 0.042) - sp.x) * invNorm;
-        float shEnv = exp(-(shPerp / 0.095) * (shPerp / 0.095));
-        tailShadow = shEnv * smoothstep(0.02, 0.14, s) * (1.0 - smoothstep(0.92, 1.06, s)) * 0.52;
+        // Subtle close-contact soft penumbra (~4px left, ~5px down, max 0.26; luminance-gated on pier)
+        float shS = max(s - (5.0 / float(TAIL_LEN_PX)), 0.0);
+        float shPerp = ((float(tpx) + (4.0 / float(TAIL_LEN_PX))) - sp.x) * invNorm;
+        float shEnv = exp(-(shPerp / 0.145) * (shPerp / 0.145));
+        tailShadow = shEnv * smoothstep(0.02, 0.16, shS) * (1.0 - smoothstep(0.88, 1.04, shS)) * 0.26;
     }
 
     // ---- STAGE 2: RIGID WOODEN PIER ----
@@ -262,7 +271,9 @@ void main() {
         if (pierTex.a > 0.004) {
             float pLum = dot(pierTex.rgb, vec3(0.2126, 0.7152, 0.0722));
             vec3 pierCol = pierTex.rgb * (0.90 + 0.14 * smoothstep(0.02, 0.16, pLum) * pMoonReflection) * expScale;
-            pierCol *= (1.0 - tailShadow);
+            // Luminance-gate live tail shadow so it never double-darkens over the baked cat shadow on left planks
+            float shadowGate = smoothstep(0.03, 0.14, pLum);
+            pierCol *= (1.0 - tailShadow * shadowGate);
             float invA = 1.0 - fgAlpha;
             fgColor = fgColor * fgAlpha + pierCol * (pierTex.a * invA);
             fgAlpha = fgAlpha + pierTex.a * invA;
