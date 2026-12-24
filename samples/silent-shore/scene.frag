@@ -15,8 +15,8 @@ uniform int   uQuality;
 // ---- v1.1 slot textures ----
 uniform sampler2D uTex0; // bg.webp      (1152x1664 sRGB RGBA: opaque RGB sky/ocean, zero premultiply loss)
 uniform sampler2D uTex1; // pier.webp    (1205x931  sRGB RGBA: rigid pier with clean planks under tail)
-uniform sampler2D uTex2; // cat.webp     (293x449   sRGB RGBA: cat sprite with wide tail pad & soft whiskers)
-uniform sampler2D uTex3; // catmask.webp (293x449   linear RGBA: R=breath, G=earL, B=tail, A=earR)
+uniform sampler2D uTex2; // cat.webp     (272x320   sRGB RGBA: body [0..192] + 24px gutter + tail [216..272])
+uniform sampler2D uTex3; // catmask.webp (192x320   linear RGBA: R=breath, G=earL, B=0, A=earR)
 
 // ---- Package params (exact match with manifest.json) ----
 uniform float pStarTwinkle;
@@ -39,13 +39,18 @@ const float ART_ASPECT = 1512.0 / 2688.0;
 const float HORIZON_V  = 0.560640;
 const float BG_TOP_V   = 0.187500;
 const float BG_INV_H   = 1.0 / (1.0 - 0.187500);
-const vec4  PIER_RECT  = vec4(0.101190, 0.653646, 0.898148, 1.000000);
-const vec4  CAT_RECT   = vec4(0.417989, 0.570312, 0.611772, 0.737351);
-const vec2  CAT_SIZE   = vec2(CAT_RECT.z - CAT_RECT.x, CAT_RECT.w - CAT_RECT.y);
-const vec2  PIER_SIZE  = vec2(PIER_RECT.z - PIER_RECT.x, PIER_RECT.w - PIER_RECT.y);
-const vec2  TAIL_ROOT_LOCAL = vec2(0.44369, 0.61693);
-const vec2  HEAD_PIVOT_LOCAL = vec2(0.42321, 0.24053);
-const float CAT_ASPECT = 293.0 / 449.0;
+const vec4  PIER_RECT       = vec4(0.101190, 0.653646, 0.898148, 1.000000);
+const vec4  BODY_RECT       = vec4(0.436508, 0.573289, 0.563492, 0.692336);
+const vec2  BODY_SIZE       = vec2(BODY_RECT.z - BODY_RECT.x, BODY_RECT.w - BODY_RECT.y);
+const vec2  PIER_SIZE       = vec2(PIER_RECT.z - PIER_RECT.x, PIER_RECT.w - PIER_RECT.y);
+const float BODY_ATLAS_U    = 192.0 / 272.0;
+const vec4  TAIL_ATLAS_RECT = vec4(0.794118, 0.062500, 1.000000, 0.656250);
+const vec2  TAIL_ROOT_ART   = vec2(0.500000, 0.671875);
+const float TAIL_LEN_PX     = 158.0;
+const float TAIL_LEN_V      = TAIL_LEN_PX / 2688.0;
+const float TAIL_X_SCALE    = 1512.0 / TAIL_LEN_PX;
+const vec2  HEAD_PIVOT_LOCAL = vec2(0.50000, 0.31250);
+const float BODY_ASPECT     = 192.0 / 320.0;
 const highp float TAU = 6.2831853;
 
 float hash21(vec2 p) {
@@ -72,12 +77,25 @@ float starLayer(highp vec2 uv, float scale, float densityThresh, float phase, fl
 
 highp vec2 rotAroundPivot(highp vec2 localUv, vec2 pivot, float angle) {
     highp vec2 d = localUv - pivot;
-    d.x *= CAT_ASPECT;
+    d.x *= BODY_ASPECT;
     float c = cos(angle);
     float s = sin(angle);
     highp vec2 r = vec2(d.x * c - d.y * s, d.x * s + d.y * c);
-    r.x /= CAT_ASPECT;
+    r.x /= BODY_ASPECT;
     return pivot + r;
+}
+
+// Analytical traveling-wave rope spine: returns vec2(xSpine, dxSpine/dy)
+vec2 evalTailSpine(float y, float ph, float a1, float a2, float aShake) {
+    float yc = max(y, 1e-4);
+    float yP = pow(yc, 1.35);
+    float dyP = 1.35 * pow(yc, 0.35);
+    float ph1 = ph - 3.05 * yc;
+    float ph2 = ph * 0.52 + 1.1 - 5.40 * yc;
+    float phS = -2.60 * yc;
+    float baseWave = a1 * sin(ph1) + a2 * sin(ph2) + aShake * sin(phS);
+    float dWave = -3.05 * a1 * cos(ph1) - 5.40 * a2 * cos(ph2) - 2.60 * aShake * cos(phS);
+    return vec2(yP * baseWave, dyP * baseWave + yP * dWave);
 }
 
 void main() {
@@ -144,55 +162,97 @@ void main() {
     float phWave2 = float(mod(uTime * 0.79 * waveRate, TAU));
     float shakeKick = phys.x * 1.6 * pShakeResponse;
 
-    // ---- STAGE 1: FOREGROUND CAT (only ~2% of screen) ----
+    // ---- STAGE 1: SEATED CAT BODY (only ~1.5% of screen; zero tail warp on body) ----
     vec3 fgColor = vec3(0.0);
     float fgAlpha = 0.0;
-    highp vec2 catLocal = (fgUv - CAT_RECT.xy) / CAT_SIZE;
-    if (catLocal.x >= 0.0 && catLocal.x <= 1.0 && catLocal.y >= 0.0 && catLocal.y <= 1.0) {
-        vec4 cm = texture(uTex3, catLocal); // R=breath, G=earL, B=tail, A=earR
-        float catLife = pCatMotion * motionAmt;
+    float catLife = pCatMotion * motionAmt;
+    highp vec2 bodyLocal = (fgUv - BODY_RECT.xy) / BODY_SIZE;
+    if (bodyLocal.x >= 0.0 && bodyLocal.x <= 1.0 && bodyLocal.y >= 0.0 && bodyLocal.y <= 1.0) {
+        vec4 cm = texture(uTex3, bodyLocal); // R=breath, G=earL, B=0, A=earR
 
         // Subtle vertical chest breathing (0 at pier contact)
-        highp vec2 cUv = catLocal;
-        cUv.y -= sin(phBreath) * 0.0062 * catLife * cm.r;
+        highp vec2 cUv = bodyLocal;
+        cUv.y -= sin(phBreath) * 0.0086 * catLife * cm.r;
 
         // Periodic head tilt / look-around around neck pivot + tiny shake alert perk (zero extra taps)
-        float headW = smoothstep(0.275, 0.195, float(catLocal.y));
+        float headW = smoothstep(0.385, 0.275, float(bodyLocal.y));
         if (headW > 0.002) {
             float shakeHead = phys.x * 0.045 * pShakeResponse;
             float headAngle = (headTilt * catLife + shakeHead) * headW;
             cUv = mix(cUv, rotAroundPivot(cUv, HEAD_PIVOT_LOCAL, headAngle), headW);
-            cUv.x -= (headTilt * 0.055 * catLife) * headW;
-            cUv.y += min(length(phys), 1.0) * 0.004 * pShakeResponse * headW;
+            cUv.x -= (headTilt * 0.084 * catLife) * headW;
+            cUv.y += min(length(phys), 1.0) * 0.0056 * pShakeResponse * headW;
         }
 
         // Crisp periodic ear twitch strictly localized at tips
-        cUv.x += (twitchLeft * cm.g - twitchRight * cm.a) * 0.022 * catLife;
-        cUv.y -= (twitchLeft * cm.g + twitchRight * cm.a) * 0.014 * catLife;
+        cUv.x += (twitchLeft * cm.g - twitchRight * cm.a) * 0.034 * catLife;
+        cUv.y -= (twitchLeft * cm.g + twitchRight * cm.a) * 0.020 * catLife;
 
-        // Wider lazy S-curve tail sway with traveling phase lag, firmly anchored at tail root
-        if (cm.b > 0.004) {
-            float tailLag = cm.b * 1.45;
-            float lazyTail = (sin(phTail - tailLag) * 0.125
-                            + sin(phTail * 0.53 + 1.1 - tailLag * 0.7) * 0.045) * catLife;
-            float shakeTail = phys.x * pShakeResponse * (0.145 + 0.045 * sin(phTail * 2.2 - tailLag));
-            float tailAngle = clamp((lazyTail + shakeTail) * cm.b, -0.32, 0.32);
-            cUv = mix(cUv, rotAroundPivot(cUv, TAIL_ROOT_LOCAL, tailAngle), smoothstep(0.0, 0.06, cm.b));
-        }
-
-        vec4 catTex = texture(uTex2, clamp(cUv, vec2(0.001), vec2(0.999)));
-        // Preserve crisp moonlit rim-light on the dark cat silhouette
+        // Sample body sub-rect only (strictly inside [0, BODY_ATLAS_U] before 24px gutter)
+        highp vec2 bodyAtlasUv = vec2(clamp(cUv.x, 0.003, 0.997) * BODY_ATLAS_U, clamp(cUv.y, 0.002, 0.998));
+        vec4 catTex = texture(uTex2, bodyAtlasUv);
         float rimLum = max(catTex.r, max(catTex.g, catTex.b));
         vec3 catCol = catTex.rgb * (1.0 + 0.14 * smoothstep(0.04, 0.22, rimLum) * pMoonReflection);
         catCol *= (0.94 + 0.06 * pSkyBrightness) * expScale;
         fgColor = catCol;
         fgAlpha = catTex.a;
 
-        // Early-out for solid cat interior (skips pier + ocean + sky completely)
+        // Early-out for solid cat interior (skips tail + pier + ocean + sky completely)
         if (fgAlpha > 0.992) {
             fragColor = vec4(clamp(max(fgColor, vec3(0.0)), vec3(0.0), vec3(24.0)), 1.0);
             return;
         }
+    }
+
+    // ---- STAGE 1b: TRAVELING-WAVE ROPE TAIL (tight ~1.2% bbox; zero loops, Frenet constant width) ----
+    float tailShadow = 0.0;
+    float tpx = float(fgUv.x - TAIL_ROOT_ART.x) * TAIL_X_SCALE;
+    float tpy = float(fgUv.y - TAIL_ROOT_ART.y) / TAIL_LEN_V;
+    if (abs(tpx) <= 1.05 && tpy >= -0.04 && tpy <= 1.12) {
+        float yEval = clamp(tpy, 0.0, 1.15);
+        float tailPh = (pMotionPreset == 0) ? 0.75 : phTail;
+        float a1 = (pMotionPreset == 0) ? 0.28 : (0.42 * catLife);
+        float a2 = (pMotionPreset == 0) ? 0.07 : (0.11 * catLife);
+        float aShake = clamp(phys.x * pShakeResponse, -1.0, 1.0) * 0.24;
+
+        vec2 sp = evalTailSpine(yEval, tailPh, a1, a2, aShake);
+        vec2 spMid = evalTailSpine(yEval * 0.5, tailPh, a1, a2, aShake);
+        // 2-point Simpson arc-length integral keeps tail length constant across full swing
+        float dsMid = sqrt(1.0 + spMid.y * spMid.y);
+        float dsEnd = sqrt(1.0 + sp.y * sp.y);
+        float s = tpy * ((1.0 + 4.0 * dsMid + dsEnd) * (1.0 / 6.0));
+        // Exact Frenet normal distance preserves 100% constant tail thickness at every slope
+        float invNorm = inversesqrt(1.0 + sp.y * sp.y);
+        float perpDist = (tpx - sp.x) * invNorm;
+        float tailU = 0.5 + perpDist * (TAIL_LEN_PX / 56.0);
+
+        if (tailU >= 0.01 && tailU <= 0.99 && s >= 0.0 && s <= 1.02) {
+            highp vec2 tUv = vec2(
+                mix(TAIL_ATLAS_RECT.x, TAIL_ATLAS_RECT.z, tailU),
+                mix(TAIL_ATLAS_RECT.y, TAIL_ATLAS_RECT.w, clamp(s, 0.0, 1.0))
+            );
+            vec4 tailTex = texture(uTex2, tUv);
+            if (tailTex.a > 0.004) {
+                float tRim = max(tailTex.r, max(tailTex.g, tailTex.b));
+                vec3 tailCol = tailTex.rgb * (1.0 + 0.14 * smoothstep(0.04, 0.22, tRim) * pMoonReflection);
+                tailCol *= (0.94 + 0.06 * pSkyBrightness) * expScale;
+                // Blend tail seamlessly UNDER the rounded rump edge
+                float invA = 1.0 - fgAlpha;
+                float ta = tailTex.a * invA;
+                fgColor = fgColor * fgAlpha + tailCol * ta;
+                fgAlpha = fgAlpha + ta;
+                if (fgAlpha > 0.992) {
+                    fragColor = vec4(clamp(max(fgColor / max(fgAlpha, 1e-4), vec3(0.0)), vec3(0.0), vec3(24.0)), 1.0);
+                    return;
+                }
+                fgColor /= max(fgAlpha, 1e-4);
+            }
+        }
+
+        // Grounded soft contact shadow resting on pier planks (offset down-left from upper-right moon)
+        float shPerp = ((tpx + 0.042) - sp.x) * invNorm;
+        float shEnv = exp(-(shPerp / 0.095) * (shPerp / 0.095));
+        tailShadow = shEnv * smoothstep(0.02, 0.14, s) * (1.0 - smoothstep(0.92, 1.06, s)) * 0.52;
     }
 
     // ---- STAGE 2: RIGID WOODEN PIER ----
@@ -202,6 +262,7 @@ void main() {
         if (pierTex.a > 0.004) {
             float pLum = dot(pierTex.rgb, vec3(0.2126, 0.7152, 0.0722));
             vec3 pierCol = pierTex.rgb * (0.90 + 0.14 * smoothstep(0.02, 0.16, pLum) * pMoonReflection) * expScale;
+            pierCol *= (1.0 - tailShadow);
             float invA = 1.0 - fgAlpha;
             fgColor = fgColor * fgAlpha + pierCol * (pierTex.a * invA);
             fgAlpha = fgAlpha + pierTex.a * invA;
