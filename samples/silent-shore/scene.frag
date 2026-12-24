@@ -63,27 +63,36 @@ float hash21(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-// One-layer crisp circular steady-scintillating starfield (zero loops, never drops to 0 brightness)
-vec3 starLayer(highp vec2 uv, float scale, float densityThresh, vec3 slowPhases, float twinkleAmt) {
-    highp vec2 g = uv * vec2(ART_ASPECT, 1.0) * scale;
+vec3 hash23(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+// One-layer crisp circular steady-scintillating starfield in isotropic aspect-corrected space (zero loops)
+vec3 starLayer(highp vec2 pIso, float scale, float densityThresh, float outerBase, float outerMag, float innerD2, float brightnessBase, float brightnessMag, float magPow, vec3 slowPhases, float twinkleAmt) {
+    highp vec2 g = pIso * scale;
     highp vec2 id = floor(g);
     vec2 f = vec2(fract(g) - 0.5);
-    float h = hash21(vec2(id));
-    if (h < densityThresh) return vec3(0.0);
-    float h2 = hash21(vec2(id) + vec2(17.3, 41.9));
-    float h3 = hash21(vec2(id) + vec2(53.1, 11.7));
-    vec2 jitter = (vec2(h2, fract(h2 * 13.7)) - 0.5) * 0.68;
+    vec3 h = hash23(vec2(id));
+    if (h.x < densityThresh) return vec3(0.0);
+    vec2 jitter = (h.yz - 0.5) * 0.72;
     float d2 = dot(f - jitter, f - jitter);
-    float mag = (h - densityThresh) / max(1.0 - densityThresh, 1e-3);
-    // Crisp circular pinpoint sizes (mostly fine background stars + a few brighter pinpoints)
-    float core = smoothstep(0.0080 + mag * 0.0110, 0.0005, d2);
-    // Staggered slow periods (4.3s / 5.2s / 7.3s), continuous subtle shimmer around steady baseline
-    float ph = (h3 < 0.333) ? slowPhases.x : ((h3 < 0.666) ? slowPhases.y : slowPhases.z);
+    float mag = (h.x - densityThresh) / max(1.0 - densityThresh, 1e-3);
+    float core = smoothstep(outerBase + mag * outerMag, innerD2, d2);
+    core *= core; // soft anti-aliased pinpoint profile matching painted stars in bg.webp
+    float hSel = fract(h.x * 7.13 + h.y * 3.71);
+    float ph = (hSel < 0.333) ? slowPhases.x : ((hSel < 0.666) ? slowPhases.y : slowPhases.z);
     float twDepth = clamp(twinkleAmt * 0.65, 0.0, 0.85);
-    float tw = mix(1.0, 0.78 + 0.22 * sin(ph + h * TAU), twDepth);
-    // Subtle natural star tints matching bg.webp (cool-white / pale-blue / faint warm-gold)
-    vec3 tint = mix(vec3(0.84, 0.90, 1.00), mix(vec3(0.75, 0.85, 1.00), vec3(1.00, 0.93, 0.82), h3), 0.55);
-    return tint * (core * (0.24 + 0.88 * mag * mag) * tw);
+    float tw = mix(1.0, 0.78 + 0.22 * sin(ph + h.x * TAU), twDepth);
+    // Natural cool-white / pale-blue / faint warm-gold star tints matching bg.webp
+    vec3 coolBlue = vec3(0.62, 0.76, 1.00);
+    vec3 coolWhite = vec3(0.84, 0.90, 1.00);
+    vec3 warmGold = vec3(1.00, 0.92, 0.80);
+    vec3 tint = (hSel < 0.60) ? mix(coolBlue, coolWhite, hSel / 0.60)
+                              : mix(coolWhite, warmGold, (hSel - 0.60) / 0.40);
+    float mCurve = (magPow > 2.5) ? (mag * mag * mag) : (mag * mag);
+    return tint * (core * (brightnessBase + brightnessMag * mCurve) * tw);
 }
 
 highp vec2 rotAroundPivot(highp vec2 localUv, highp vec2 pivot, float angle) {
@@ -323,27 +332,36 @@ void main() {
 
         // Circular moon + halo exclusion mask (100% rock-steady crescent moon, zero pulsing or star pop)
         vec2 mDiff = vec2(skyUvRaw - MOON_CENTER) * vec2(float(ART_ASPECT), 1.0);
-        float moonProtect = smoothstep(float(MOON_INNER_R), float(MOON_OUTER_R), length(mDiff));
+        float mLen = length(mDiff);
+        float moonProtect = smoothstep(float(MOON_INNER_R), float(MOON_OUTER_R), mLen);
+
+        // Crossfade hides bg.webp's blotchy dark top (0.20..0.28), keeps 0 uTex0 fetches for y <= 0.220,
+        // and preserves 100% untouched bgTex.rgb on the bright crescent moon with zero dark halo cutout
+        float bgBlend = smoothstep(0.225, 0.305, float(skyUvRaw.y));
+        float moonKeepMask = smoothstep(0.068, float(MOON_INNER_R), mLen);
+        float texNeed = max(bgBlend, moonKeepMask);
 
         // Analytical deep midnight-blue zenith gradient + soft diagonal Milky Way continuation (0 loops, 0 FBM)
-        // Matched to bg.webp upper flank linear RGB so transition is strictly monotonic with zero dip/seam
-        float bgBlend = smoothstep(0.205, 0.285, float(skyUvRaw.y));
+        float mwOuter = 0.0;
         vec3 zenithSky = vec3(0.0);
-        if (bgBlend < 0.998) {
-            float zT = clamp(float(skyUvRaw.y) / 0.285, 0.0, 1.0);
-            vec3 zenithGrad = mix(vec3(0.00055, 0.00130, 0.00380), vec3(0.00078, 0.00185, 0.00530), zT * zT);
+        if (float(skyUvRaw.y) < 0.38) {
             float mwAxisU = 0.7868 * float(skyUvRaw.y) + 0.2208;
             float mwDist = (float(skyUvRaw.x) - mwAxisU) * float(ART_ASPECT);
-            float mwOuter = exp(-(mwDist * mwDist) / (0.145 * 0.145));
-            float mwCore  = exp(-(mwDist * mwDist) / (0.058 * 0.058));
-            float mwFadeY = smoothstep(-0.06, 0.285, float(skyUvRaw.y));
-            vec3 mwGlow = (vec3(0.0018, 0.0029, 0.0062) * mwOuter
-                         + vec3(0.0026, 0.0033, 0.0054) * mwCore) * mwFadeY;
-            zenithSky = (zenithGrad + mwGlow) * pSkyBrightness;
+            mwOuter = exp(-(mwDist * mwDist) / (0.195 * 0.195));
+            if (bgBlend < 0.998) {
+                float zT = clamp(float(skyUvRaw.y) / 0.305, 0.0, 1.0);
+                float zCurve = zT * zT * (1.35 - 0.35 * zT);
+                vec3 zenithGrad = mix(vec3(0.00018, 0.00050, 0.00165), vec3(0.00080, 0.00255, 0.00630), zCurve);
+                float mwCore  = exp(-(mwDist * mwDist) / (0.095 * 0.095));
+                float mwFadeY = 0.08 + 0.92 * smoothstep(0.0, 0.305, float(skyUvRaw.y));
+                vec3 mwGlow = (vec3(0.0016, 0.0026, 0.0056) * mwOuter
+                             + vec3(0.0020, 0.0030, 0.0055) * mwCore) * mwFadeY;
+                zenithSky = (zenithGrad + mwGlow) * pSkyBrightness;
+            }
         }
 
-        // Skip uTex0 fetch completely in pure zenith zone (skyUvRaw.y <= 0.205 -> 0 texture taps)
-        if (bgBlend > 0.002) {
+        // Skip uTex0 fetch completely in pure zenith zone (skyUvRaw.y <= 0.225 -> 0 texture taps)
+        if (texNeed > 0.002) {
             highp vec2 skyUv = clamp(skyUvRaw, vec2(0.0, BG_TOP_V), vec2(1.0, HORIZON_V - 0.001));
             highp vec2 texUv = vec2(skyUv.x, (skyUv.y - BG_TOP_V) * BG_INV_H);
             vec4 bgTex = texture(uTex0, texUv);
@@ -352,33 +370,58 @@ void main() {
             float starMask = smoothstep(0.24, 0.62, sLum) * moonProtect;
             float twWave = sin(starPhases.y + dot(vec2(skyUv), vec2(93.1, 141.7)));
             float twinkleBoost = 1.0 + starMask * twWave * 0.12 * clamp(pStarTwinkle, 0.0, 1.6) * (0.35 + 0.65 * motionAmt);
-            bgCol = bgTex.rgb * twinkleBoost * pSkyBrightness + zenithSky * (1.0 - bgBlend);
+            vec3 texCol = bgTex.rgb * twinkleBoost * pSkyBrightness;
+            float moonBrightKeep = moonKeepMask * smoothstep(0.006, 0.045, sLum);
+            bgCol = mix(zenithSky, texCol, max(bgBlend, moonBrightKeep));
         } else {
             bgCol = zenithSky;
         }
 
-        // Continuous steady-scintillating procedural stars from y = 0 to horizon (0 Battery, 1 Balanced, 2 Ultra)
-        float skyFade = (0.45 + 0.55 * smoothstep(0.0, 0.22, float(bgY)))
-                      * (1.0 - smoothstep(float(HORIZON_V) - 0.035, float(HORIZON_V), float(bgY)))
+        highp vec2 starUv = baseArtUv + vec2(-gyro.x * 0.016 + scrollX * 0.7, gyro.y * 0.010);
+        highp vec2 pIso = vec2(starUv.x * ART_ASPECT, starUv.y);
+        float twAmt = pStarTwinkle * (0.35 + 0.65 * motionAmt);
+
+        // Seamless 3-scale upper-sky starfield (strictly gated y < 0.38; 3 scales Balanced/Ultra, 2 Battery, 0 loops)
+        if (float(skyUvRaw.y) < 0.38 && pStarDensity > 0.01) {
+            float upperStarMask = (1.0 - smoothstep(0.225, 0.335, float(skyUvRaw.y))) * moonProtect;
+            if (upperStarMask > 0.002) {
+                float densScale = clamp(pStarDensity, 0.0, 2.0);
+                float mwStarBoost = 0.12 * mwOuter;
+                // Fine dense background star-dust (isotropic crisp pinpoints matching bg.webp fine stars)
+                vec3 upperStars = starLayer(pIso, 185.0, clamp(0.68 - 0.44 * densScale - mwStarBoost, 0.08, 0.96), 0.010, 0.014, 0.0008, 0.010, 0.095, 3.0, starPhases, twAmt);
+                // Medium crisp stars (isotropic 3-4-5 rotated UV avoids grid alignment without stretching)
+                highp vec2 pIsoMed = vec2(pIso.x * 0.8 - pIso.y * 0.6, pIso.x * 0.6 + pIso.y * 0.8) + vec2(4.1, 2.7);
+                upperStars += starLayer(pIsoMed, 88.0, clamp(0.76 - 0.40 * densScale - mwStarBoost * 0.8, 0.14, 0.97), 0.0032, 0.0044, 0.00025, 0.022, 0.28, 3.0, starPhases.yzx, twAmt);
+                // Sparse brighter accent stars (Balanced/Ultra only)
+                if (uQuality >= 1) {
+                    highp vec2 pIsoAcc = vec2(pIso.x * 0.6 + pIso.y * 0.8, -pIso.x * 0.8 + pIso.y * 0.6) + vec2(9.3, 5.1);
+                    upperStars += starLayer(pIsoAcc, 40.0, clamp(0.84 - 0.30 * densScale - mwStarBoost * 0.5, 0.25, 0.985), 0.0010, 0.0016, 0.00008, 0.095, 0.68, 2.0, starPhases.zxy, twAmt);
+                }
+                bgCol += upperStars * (upperStarMask * pSkyBrightness);
+            }
+        }
+
+        // Continuous steady-scintillating procedural stars from y = 0 to horizon (no top falloff; 0 Battery, 1 Balanced, 2 Ultra)
+        float skyFade = (1.0 - smoothstep(float(HORIZON_V) - 0.035, float(HORIZON_V), float(bgY)))
                       * moonProtect;
         if (skyFade > 0.005 && pStarDensity > 0.01 && uQuality >= 1) {
             float thresh = clamp(0.955 - 0.042 * pStarDensity, 0.85, 0.992);
-            float twAmt = pStarTwinkle * (0.35 + 0.65 * motionAmt);
-            highp vec2 starUv = baseArtUv + vec2(-gyro.x * 0.016 + scrollX * 0.7, gyro.y * 0.010);
-            vec3 sCol = starLayer(starUv, 86.0, thresh, starPhases, twAmt);
+            vec3 sCol = starLayer(pIso, 86.0, thresh, 0.0028, 0.0038, 0.00025, 0.14, 0.55, 2.0, starPhases, twAmt);
             if (uQuality >= 2) {
                 highp vec2 starUv2 = baseArtUv + vec2(-gyro.x * 0.026 + scrollX, gyro.y * 0.015);
-                sCol += starLayer(starUv2 + vec2(3.7, 1.9), 132.0, clamp(thresh + 0.016, 0.87, 0.995), starPhases.zxy, twAmt) * 0.60;
+                highp vec2 pIso2 = vec2(starUv2.x * ART_ASPECT, starUv2.y) + vec2(3.7, 1.9);
+                sCol += starLayer(pIso2, 132.0, clamp(thresh + 0.016, 0.87, 0.995), 0.0055, 0.0075, 0.00045, 0.08, 0.36, 2.0, starPhases.zxy, twAmt);
             }
-            bgCol += sCol * (skyFade * 0.62 * pSkyBrightness);
+            bgCol += sCol * (skyFade * pSkyBrightness);
         }
 
-        // Tiny 1-LSB triangular screen-space dither prevents 8-bit AMOLED banding in deep midnight zenith
-        if (float(bgY) < 0.34) {
-            vec2 dp = vec2(mod(gl_FragCoord.xy, 64.0));
-            float d1 = hash21(dp);
-            float d2 = hash21(dp + vec2(37.1, 19.3));
-            bgCol = max(bgCol + vec3((d1 + d2 - 1.0) * 0.00085), vec3(0.0));
+        // Highp Interleaved Gradient Noise (IGN) triangular-PDF 1-LSB dither calibrated for linear HDR -> ACES + sRGB
+        if (float(bgY) < 0.42) {
+            highp float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+            float u = ign * 2.0 - 1.0;
+            float tri = sign(u) * (1.0 - sqrt(max(1.0 - abs(u), 0.0)));
+            vec3 lsbAmp = vec3(0.00036) + min(bgCol, vec3(0.015)) * 0.020;
+            bgCol = max(bgCol + lsbAmp * tri, vec3(0.0));
         }
     } else {
         // OCEAN BRANCH: zero star math
