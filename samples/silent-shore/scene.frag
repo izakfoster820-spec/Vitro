@@ -51,6 +51,9 @@ const highp float TAIL_LEN_V      = TAIL_LEN_PX / 2688.0;
 const highp float TAIL_X_SCALE    = 1512.0 / TAIL_LEN_PX;
 const highp vec2  HEAD_PIVOT_LOCAL = vec2(0.50000, 0.31250);
 const highp float BODY_ASPECT     = 192.0 / 320.0;
+const highp vec2  MOON_CENTER     = vec2(0.662037, 0.302455);
+const highp float MOON_INNER_R    = 0.048;
+const highp float MOON_OUTER_R    = 0.085;
 const highp float TAU             = 6.2831853;
 const highp float TAIL_OMEGA      = TAU / 8.5; // slow 8.5s lazy feline period
 
@@ -60,23 +63,30 @@ float hash21(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-// One-layer crisp twinkling procedural starfield (zero loops, dot-product hash only)
-float starLayer(highp vec2 uv, float scale, float densityThresh, float phase, float twinkleAmt) {
-    highp vec2 g = uv * scale;
+// One-layer crisp circular steady-scintillating starfield (zero loops, never drops to 0 brightness)
+vec3 starLayer(highp vec2 uv, float scale, float densityThresh, vec3 slowPhases, float twinkleAmt) {
+    highp vec2 g = uv * vec2(ART_ASPECT, 1.0) * scale;
     highp vec2 id = floor(g);
     vec2 f = vec2(fract(g) - 0.5);
     float h = hash21(vec2(id));
-    if (h < densityThresh) return 0.0;
+    if (h < densityThresh) return vec3(0.0);
     float h2 = hash21(vec2(id) + vec2(17.3, 41.9));
+    float h3 = hash21(vec2(id) + vec2(53.1, 11.7));
     vec2 jitter = (vec2(h2, fract(h2 * 13.7)) - 0.5) * 0.68;
     float d2 = dot(f - jitter, f - jitter);
     float mag = (h - densityThresh) / max(1.0 - densityThresh, 1e-3);
-    float core = smoothstep(0.018 + mag * 0.022, 0.001, d2);
-    float tw = 1.0 + sin(phase + h * TAU * 3.0) * 0.45 * twinkleAmt;
-    return core * (0.28 + 0.95 * mag * mag) * max(tw, 0.15);
+    // Crisp circular pinpoint sizes (mostly fine background stars + a few brighter pinpoints)
+    float core = smoothstep(0.0080 + mag * 0.0110, 0.0005, d2);
+    // Staggered slow periods (4.3s / 5.2s / 7.3s), continuous subtle shimmer around steady baseline
+    float ph = (h3 < 0.333) ? slowPhases.x : ((h3 < 0.666) ? slowPhases.y : slowPhases.z);
+    float twDepth = clamp(twinkleAmt * 0.65, 0.0, 0.85);
+    float tw = mix(1.0, 0.78 + 0.22 * sin(ph + h * TAU), twDepth);
+    // Subtle natural star tints matching bg.webp (cool-white / pale-blue / faint warm-gold)
+    vec3 tint = mix(vec3(0.84, 0.90, 1.00), mix(vec3(0.75, 0.85, 1.00), vec3(1.00, 0.93, 0.82), h3), 0.55);
+    return tint * (core * (0.24 + 0.88 * mag * mag) * tw);
 }
 
-highp vec2 rotAroundPivot(highp vec2 localUv, vec2 pivot, float angle) {
+highp vec2 rotAroundPivot(highp vec2 localUv, highp vec2 pivot, float angle) {
     highp vec2 d = localUv - pivot;
     d.x *= BODY_ASPECT;
     float c = cos(angle);
@@ -92,8 +102,8 @@ float softSat(float x, float maxAmp) {
     return maxAmp * tanh(t);
 }
 
-// Analytical pure-sine traveling-wave rope spine (k = 1.25 rad lazy S-curve): returns vec2(xSpine, dx/dy)
-vec2 evalTailSpine(float y, float ph, float a1, float aShake) {
+// Analytical pure-sine traveling-wave rope spine (k = 1.25 rad) + gentle tip gyro follow-through lean
+vec2 evalTailSpine(float y, float ph, float a1, float aShake, float aGyroLean) {
     float yc = max(y, 1e-4);
     float yP = pow(yc, 1.35);
     float dyP = 1.35 * pow(yc, 0.35);
@@ -101,7 +111,9 @@ vec2 evalTailSpine(float y, float ph, float a1, float aShake) {
     float phS = -1.10 * yc;
     float baseWave = a1 * sin(ph1) + aShake * sin(phS);
     float dWave = -1.25 * a1 * cos(ph1) - 1.10 * aShake * cos(phS);
-    return vec2(yP * baseWave, dyP * baseWave + yP * dWave);
+    float yLean = pow(yc, 1.60);
+    float dyLean = 1.60 * pow(yc, 0.60);
+    return vec2(yP * baseWave + aGyroLean * yLean, dyP * baseWave + yP * dWave + aGyroLean * dyLean);
 }
 
 void main() {
@@ -114,19 +126,18 @@ void main() {
     highp vec2 screenTD = vec2(vUv.x, 1.0 - vUv.y);
     highp vec2 baseArtUv = anchor + (screenTD - anchor) * (coverScale / 1.065);
 
-    // Pure OLED #000000 early-out for the top sky band (0 texture fetches)
-    if (baseArtUv.y < 0.194) {
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
-
     // Wrap time phases in highp to prevent Mali-G57 FP16 precision jitter over long sessions
     highp float motionRate = (pMotionPreset == 0) ? 0.0 : ((pMotionPreset == 1) ? 1.0 : 1.65);
     float motionAmt = float(motionRate);
     float phBreath = float(mod(uTime * 1.48 * max(motionRate, 0.0), TAU));
     float phTail   = float(mod(uTime * TAIL_OMEGA * max(motionRate, 0.0), TAU));
-    float phStar1  = float(mod(uTime * (0.90 + 0.55 * pStarTwinkle), TAU));
-    float phStar2  = float(mod(uTime * (1.42 + 0.65 * pStarTwinkle), TAU));
+    // Staggered slow scintillation periods (4.3s, 5.2s, 7.3s), cleanly wrapped in highp
+    highp float twRate = 0.65 + 0.35 * clamp(pStarTwinkle, 0.0, 2.0);
+    vec3 starPhases = vec3(
+        float(mod(uTime * (TAU / 4.3) * twRate, TAU)),
+        float(mod(uTime * (TAU / 5.2) * twRate, TAU)),
+        float(mod(uTime * (TAU / 7.3) * twRate, TAU))
+    );
 
     // Periodic crisp ear twitch every ~5.4s, alternating left/right
     highp float earCycle = mod(uTime, 5.4);
@@ -158,7 +169,12 @@ void main() {
     float scrollX = (clamp(uScroll, 0.0, 1.0) - 0.5) * 0.014;
     float expScale = 1.12 * pExposure * lockDim;
 
-    // Coherent rigid foreground shift (pier + cat stay locked together, zero bend/warp)
+    // Shared moonlight reflection sync signal (ties ocean path, cat/tail rim-light & contact shadow in lockstep)
+    float moonShift = clamp(gyro.x + phys.x * pShakeResponse * 0.28, -1.5, 1.5);
+    float moonShimmer = 1.0 + 0.16 * shakeE + 0.18 * uUnlockPulse;
+    float moonRimBias = clamp(1.0 + 0.34 * moonShift, 0.55, 1.55);
+
+    // Coherent rigid foreground shift (pier + cat + tail root locked to exact same highp fgUv)
     highp vec2 fgShift = vec2(-gyro.x * 0.020 + scrollX, gyro.y * 0.011);
     highp vec2 fgUv = baseArtUv + fgShift;
 
@@ -198,7 +214,13 @@ void main() {
         highp vec2 bodyAtlasUv = vec2(clamp(cUv.x, 0.003, 0.997) * BODY_ATLAS_U, clamp(cUv.y, 0.002, 0.998));
         vec4 catTex = texture(uTex2, bodyAtlasUv);
         float rimLum = max(catTex.r, max(catTex.g, catTex.b));
-        vec3 catCol = catTex.rgb * (1.0 + 0.14 * smoothstep(0.04, 0.22, rimLum) * pMoonReflection);
+        // Sync upper-right ear/silhouette rim & subtle lower-rump water-glint bounce with moonlight reflection
+        float rightSil = smoothstep(0.46, 0.76, float(bodyLocal.x));
+        float upperEar = 1.0 - smoothstep(0.28, 0.62, float(bodyLocal.y));
+        float rumpBounce = smoothstep(0.58, 0.84, float(bodyLocal.y)) * rightSil;
+        float rimSync = 1.0 + 0.14 * smoothstep(0.04, 0.22, rimLum) * pMoonReflection * mix(1.0, moonRimBias * moonShimmer, rightSil * (0.45 + 0.55 * upperEar));
+        vec3 catCol = catTex.rgb * rimSync
+                    + vec3(0.014, 0.020, 0.032) * (rumpBounce * pMoonReflection * moonRimBias * moonShimmer * catTex.a);
         catCol *= (0.94 + 0.06 * pSkyBrightness) * expScale;
         fgColor = catCol;
         fgAlpha = catTex.a;
@@ -219,9 +241,11 @@ void main() {
         float tailPh = (pMotionPreset == 0) ? 0.85 : phTail;
         float a1 = (pMotionPreset == 0) ? 0.30 : softSat(0.48 * catLife, 0.68);
         float aShake = softSat(phys.x * pShakeResponse * 0.132, 0.18);
+        // Gentle physically plausible gyro follow-through lean toward tail tip (root stays 100% locked)
+        float aGyroLean = softSat(gyro.x * 0.085, 0.095);
 
-        vec2 sp = evalTailSpine(yEval, tailPh, a1, aShake);
-        vec2 spMid = evalTailSpine(yEval * 0.5, tailPh, a1, aShake);
+        vec2 sp = evalTailSpine(yEval, tailPh, a1, aShake, aGyroLean);
+        vec2 spMid = evalTailSpine(yEval * 0.5, tailPh, a1, aShake, aGyroLean);
         // Gentle bounded arc-length compensation (prevents plunge at center or snap on reversal)
         float sl2 = min(sp.y * sp.y, 1.4);
         float slMid2 = min(spMid.y * spMid.y, 1.4);
@@ -239,10 +263,12 @@ void main() {
             vec4 tailTex = texture(uTex2, tUv);
             if (tailTex.a > 0.004) {
                 float tRim = max(tailTex.r, max(tailTex.g, tailTex.b));
-                // Subtle silver moonlight rim reinforcement on moon-facing right edge (keeps tail readable on dark left planks)
+                // Synced silver moonlight rim-light + subtle water-glint bounce on moon-facing right edge
                 float rightEdgeRim = smoothstep(0.54, 0.72, tailU) * (1.0 - smoothstep(0.72, 0.82, tailU));
-                vec3 tailCol = tailTex.rgb * (1.0 + 0.18 * smoothstep(0.03, 0.20, tRim) * pMoonReflection)
-                             + vec3(0.028, 0.038, 0.056) * rightEdgeRim * (0.45 + 0.55 * pMoonReflection) * tailTex.a;
+                float leftGlint = smoothstep(0.46, 0.28, tailU) * (1.0 - smoothstep(0.28, 0.18, tailU)) * max(-moonShift, 0.0) * 0.28;
+                float rimGain = (0.45 + 0.55 * pMoonReflection) * moonRimBias * moonShimmer;
+                vec3 tailCol = tailTex.rgb * (1.0 + 0.18 * smoothstep(0.03, 0.20, tRim) * pMoonReflection * moonShimmer)
+                             + vec3(0.028, 0.038, 0.056) * (rightEdgeRim * rimGain + leftGlint * pMoonReflection) * tailTex.a;
                 tailCol *= (0.94 + 0.06 * pSkyBrightness) * expScale;
                 // Blend tail seamlessly UNDER the rounded rump edge
                 float invA = 1.0 - fgAlpha;
@@ -257,9 +283,10 @@ void main() {
             }
         }
 
-        // Subtle close-contact soft penumbra (~4px left, ~5px down, max 0.26; luminance-gated on pier)
+        // Subtle close-contact soft penumbra synced to moonlight reflection angle (max 0.26; luminance-gated on pier)
         float shS = max(s - (5.0 / float(TAIL_LEN_PX)), 0.0);
-        float shPerp = ((float(tpx) + (4.0 / float(TAIL_LEN_PX))) - sp.x) * invNorm;
+        float shOffX = (4.0 + 3.0 * moonShift) / float(TAIL_LEN_PX);
+        float shPerp = ((float(tpx) + shOffX) - sp.x) * invNorm;
         float shEnv = exp(-(shPerp / 0.145) * (shPerp / 0.145));
         tailShadow = shEnv * smoothstep(0.02, 0.16, shS) * (1.0 - smoothstep(0.88, 1.04, shS)) * 0.26;
     }
@@ -290,34 +317,69 @@ void main() {
     highp float bgY = baseArtUv.y + bgShiftY;
     vec3 bgCol = vec3(0.0);
     if (bgY < HORIZON_V) {
-        // SKY BRANCH: zero ocean math
+        // SKY BRANCH: zero ocean math; seamless zenith extension all the way to y = 0
         highp vec2 skyShift = vec2(-gyro.x * 0.008 + scrollX * 0.4, bgShiftY);
-        highp vec2 skyUv = clamp(baseArtUv + skyShift, vec2(0.0, BG_TOP_V), vec2(1.0, HORIZON_V - 0.001));
-        highp vec2 texUv = vec2(skyUv.x, (skyUv.y - BG_TOP_V) * BG_INV_H);
-        vec4 bgTex = texture(uTex0, texUv);
+        highp vec2 skyUvRaw = baseArtUv + skyShift;
 
-        // Star twinkle directly from bright pinpoint star RGB (moon core stays calm & steady)
-        float sLum = max(bgTex.r, max(bgTex.g, bgTex.b));
-        float starMask = smoothstep(0.14, 0.48, sLum) * (1.0 - smoothstep(0.62, 0.92, sLum));
-        float twWave = sin(phStar1 + dot(vec2(skyUv), vec2(93.1, 141.7)));
-        float twinkleBoost = 1.0 + starMask * twWave * 0.42 * pStarTwinkle * (0.35 + 0.65 * motionAmt);
-        bgCol = bgTex.rgb * max(twinkleBoost, 0.45) * pSkyBrightness;
+        // Circular moon + halo exclusion mask (100% rock-steady crescent moon, zero pulsing or star pop)
+        vec2 mDiff = vec2(skyUvRaw - MOON_CENTER) * vec2(float(ART_ASPECT), 1.0);
+        float moonProtect = smoothstep(float(MOON_INNER_R), float(MOON_OUTER_R), length(mDiff));
 
-        // Lightweight procedural 3D parallax stars (0 Battery, 1 Balanced, 2 Ultra; fades cleanly below OLED black)
-        float skyFade = smoothstep(0.225, 0.31, float(bgY)) * (1.0 - smoothstep(HORIZON_V - 0.04, HORIZON_V, float(bgY)));
-        if (skyFade > 0.005 && pStarDensity > 0.01 && uQuality >= 1) {
-            float thresh = clamp(0.955 - 0.045 * pStarDensity, 0.84, 0.992);
-            highp vec2 starUv = baseArtUv + vec2(-gyro.x * 0.016 + scrollX * 0.7, gyro.y * 0.010);
-            float s = starLayer(starUv, 52.0, thresh, phStar1, pStarTwinkle * (0.35 + 0.65 * motionAmt));
-            if (uQuality >= 2) {
-                highp vec2 starUv2 = baseArtUv + vec2(-gyro.x * 0.026 + scrollX, gyro.y * 0.015);
-                s += starLayer(starUv2 + vec2(3.7, 1.9), 86.0, clamp(thresh + 0.015, 0.86, 0.995), phStar2, pStarTwinkle) * 0.65;
-            }
-            bgCol += vec3(0.84, 0.90, 1.00) * (s * skyFade * 0.65 * pSkyBrightness);
+        // Analytical deep midnight-blue zenith gradient + soft diagonal Milky Way continuation (0 loops, 0 FBM)
+        // Matched to bg.webp upper flank linear RGB so transition is strictly monotonic with zero dip/seam
+        float bgBlend = smoothstep(0.205, 0.285, float(skyUvRaw.y));
+        vec3 zenithSky = vec3(0.0);
+        if (bgBlend < 0.998) {
+            float zT = clamp(float(skyUvRaw.y) / 0.285, 0.0, 1.0);
+            vec3 zenithGrad = mix(vec3(0.00055, 0.00130, 0.00380), vec3(0.00078, 0.00185, 0.00530), zT * zT);
+            float mwAxisU = 0.7868 * float(skyUvRaw.y) + 0.2208;
+            float mwDist = (float(skyUvRaw.x) - mwAxisU) * float(ART_ASPECT);
+            float mwOuter = exp(-(mwDist * mwDist) / (0.145 * 0.145));
+            float mwCore  = exp(-(mwDist * mwDist) / (0.058 * 0.058));
+            float mwFadeY = smoothstep(-0.06, 0.285, float(skyUvRaw.y));
+            vec3 mwGlow = (vec3(0.0018, 0.0029, 0.0062) * mwOuter
+                         + vec3(0.0026, 0.0033, 0.0054) * mwCore) * mwFadeY;
+            zenithSky = (zenithGrad + mwGlow) * pSkyBrightness;
         }
 
-        // Preserve pure #000000 across the top OLED black zone
-        bgCol *= smoothstep(0.194, 0.235, float(bgY));
+        // Skip uTex0 fetch completely in pure zenith zone (skyUvRaw.y <= 0.205 -> 0 texture taps)
+        if (bgBlend > 0.002) {
+            highp vec2 skyUv = clamp(skyUvRaw, vec2(0.0, BG_TOP_V), vec2(1.0, HORIZON_V - 0.001));
+            highp vec2 texUv = vec2(skyUv.x, (skyUv.y - BG_TOP_V) * BG_INV_H);
+            vec4 bgTex = texture(uTex0, texUv);
+            // Gentle +-12% shimmer strictly on pinpoint painted stars (moon excluded, Milky Way clouds steady)
+            float sLum = max(bgTex.r, max(bgTex.g, bgTex.b));
+            float starMask = smoothstep(0.24, 0.62, sLum) * moonProtect;
+            float twWave = sin(starPhases.y + dot(vec2(skyUv), vec2(93.1, 141.7)));
+            float twinkleBoost = 1.0 + starMask * twWave * 0.12 * clamp(pStarTwinkle, 0.0, 1.6) * (0.35 + 0.65 * motionAmt);
+            bgCol = bgTex.rgb * twinkleBoost * pSkyBrightness + zenithSky * (1.0 - bgBlend);
+        } else {
+            bgCol = zenithSky;
+        }
+
+        // Continuous steady-scintillating procedural stars from y = 0 to horizon (0 Battery, 1 Balanced, 2 Ultra)
+        float skyFade = (0.45 + 0.55 * smoothstep(0.0, 0.22, float(bgY)))
+                      * (1.0 - smoothstep(float(HORIZON_V) - 0.035, float(HORIZON_V), float(bgY)))
+                      * moonProtect;
+        if (skyFade > 0.005 && pStarDensity > 0.01 && uQuality >= 1) {
+            float thresh = clamp(0.955 - 0.042 * pStarDensity, 0.85, 0.992);
+            float twAmt = pStarTwinkle * (0.35 + 0.65 * motionAmt);
+            highp vec2 starUv = baseArtUv + vec2(-gyro.x * 0.016 + scrollX * 0.7, gyro.y * 0.010);
+            vec3 sCol = starLayer(starUv, 86.0, thresh, starPhases, twAmt);
+            if (uQuality >= 2) {
+                highp vec2 starUv2 = baseArtUv + vec2(-gyro.x * 0.026 + scrollX, gyro.y * 0.015);
+                sCol += starLayer(starUv2 + vec2(3.7, 1.9), 132.0, clamp(thresh + 0.016, 0.87, 0.995), starPhases.zxy, twAmt) * 0.60;
+            }
+            bgCol += sCol * (skyFade * 0.62 * pSkyBrightness);
+        }
+
+        // Tiny 1-LSB triangular screen-space dither prevents 8-bit AMOLED banding in deep midnight zenith
+        if (float(bgY) < 0.34) {
+            vec2 dp = vec2(mod(gl_FragCoord.xy, 64.0));
+            float d1 = hash21(dp);
+            float d2 = hash21(dp + vec2(37.1, 19.3));
+            bgCol = max(bgCol + vec3((d1 + d2 - 1.0) * 0.00085), vec3(0.0));
+        }
     } else {
         // OCEAN BRANCH: zero star math
         highp vec2 oceanShift = vec2(-gyro.x * 0.012 + scrollX * 0.55, bgShiftY);
