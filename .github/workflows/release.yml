@@ -128,11 +128,11 @@ jobs:
 
           if [[ "$SIGNED" == "true" ]]; then
             SOURCE_APK="app/build/outputs/apk/release/app-release.apk"
-            APK_NAME="vitro-${VERSION_LABEL}.apk"
+            APK_NAME="Vitro-${VERSION_LABEL}-release.apk"
             echo "Signed release APK produced: $APK_NAME"
           else
             SOURCE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
-            APK_NAME="vitro-${VERSION_LABEL}-unsigned.apk"
+            APK_NAME="Vitro-${VERSION_LABEL}-release-unsigned.apk"
             echo "Keystore secrets not configured; falling back to unsigned release APK: $APK_NAME"
           fi
 
@@ -167,9 +167,36 @@ jobs:
           else
             SIGN_NOTE="This APK is **unsigned** because release keystore secrets were not configured."
           fi
-          RELEASE_NOTES="$(printf '%s\n\nVerify checksum:\n```bash\nsha256sum -c %s.sha256\n```' "$SIGN_NOTE" "$APK_NAME")"
-          gh release create "$GITHUB_REF_NAME" \
-            "$APK_PATH" \
-            "$SHA_PATH" \
-            --title "Vitro $GITHUB_REF_NAME" \
-            --notes "$RELEASE_NOTES"
+
+          mapfile -t SAMPLE_FILES < <(find samples -mindepth 2 -maxdepth 2 -name '*.vtr' | sort)
+          ASSETS=("$APK_PATH" "$SHA_PATH" "${SAMPLE_FILES[@]}")
+
+          RELEASE_NOTES="$(printf '%s\n' \
+            "## What's New in Vitro ${GITHUB_REF_NAME}" \
+            "" \
+            "- **New App Icon:** Official celestial crescent-and-orbit adaptive launcher icon with safe-zone framing, monochrome Material You themed icon (Android 13+), and legacy density icons." \
+            "- **Studio Redesign:** Full-screen live canvas paired with a translucent floating glass bottom dock for distraction-free editing." \
+            "- **Dynamic Status-Bar Contrast:** Reports dynamic \`WallpaperColors\` and top-strip luminance contrast hints to Android launchers and lock screens." \
+            "- **Ink Horizon v1.6.0:** Geodesic thin-disk black hole sample package with full 3D orientation and position controls (bundled below alongside \`event-horizon.vtr\`)." \
+            "" \
+            "## Signing & Verification" \
+            "" \
+            "$SIGN_NOTE" \
+            "" \
+            "Verify checksum:" \
+            "\`\`\`bash" \
+            "sha256sum -c ${APK_NAME}.sha256" \
+            "\`\`\`" \
+          )"
+
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" \
+              --title "Vitro $GITHUB_REF_NAME" \
+              --notes "$RELEASE_NOTES"
+            gh release upload "$GITHUB_REF_NAME" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              "${ASSETS[@]}" \
+              --title "Vitro $GITHUB_REF_NAME" \
+              --notes "$RELEASE_NOTES"
+          fi
