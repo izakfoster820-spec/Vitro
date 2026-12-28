@@ -99,14 +99,14 @@ vec4 whorlGeom(int w) {
 }
 
 // Returns: x = y0, y = paraboloid k, z = tipReflex, w = phaseOffset
-vec4 whorlShape(int w, float openAmt, float breathe, float phaseTime) {
+vec4 whorlShape(int w, float openAmt, float breathe, float rawBreathe) {
     float openScale = mix(1.42, 0.72, openAmt);
-    float bWave = sin(phaseTime - float(w) * 0.74) * breathe;
-    if (w == 0) return vec4(-0.02, (1.10 * openScale) * (1.0 - 0.10 * bWave), 0.12, 0.18 + phaseTime * 0.04);
-    if (w == 1) return vec4(-0.12, (0.50 * openScale) * (1.0 - 0.12 * bWave), 0.22, 0.72 - phaseTime * 0.03);
-    if (w == 2) return vec4(-0.22, (0.24 * openScale) * (1.0 - 0.14 * bWave), 0.36, 0.34 + phaseTime * 0.025);
-    if (w == 3) return vec4(-0.34, (0.125 * openScale) * (1.0 - 0.16 * bWave), 0.46, 0.82 - phaseTime * 0.02);
-    return vec4(-0.48, (0.058 * openScale) * (1.0 - 0.18 * bWave), 0.50, 0.12 + phaseTime * 0.015);
+    float bWave = sin(mod(rawBreathe, TAU) - float(w) * 0.74) * breathe;
+    if (w == 0) return vec4(-0.02, (1.10 * openScale) * (1.0 - 0.10 * bWave), 0.12, 0.18 + mod(rawBreathe * 0.04, TAU));
+    if (w == 1) return vec4(-0.12, (0.50 * openScale) * (1.0 - 0.12 * bWave), 0.22, 0.72 - mod(rawBreathe * 0.03, TAU));
+    if (w == 2) return vec4(-0.22, (0.24 * openScale) * (1.0 - 0.14 * bWave), 0.36, 0.34 + mod(rawBreathe * 0.025, TAU));
+    if (w == 3) return vec4(-0.34, (0.125 * openScale) * (1.0 - 0.16 * bWave), 0.46, 0.82 - mod(rawBreathe * 0.02, TAU));
+    return vec4(-0.48, (0.058 * openScale) * (1.0 - 0.18 * bWave), 0.50, 0.12 + mod(rawBreathe * 0.015, TAU));
 }
 
 float evalPetalOffset(float u, float count, float ang, float reflex, float cupAmp) {
@@ -200,7 +200,7 @@ vec4 shadePetal(
     vec4 shape,
     vec3 corePos,
     float corePulse,
-    float animPhase,
+    float rawAnim,
     float detailGain,
     float lockedCalm,
     int effDetail
@@ -254,7 +254,7 @@ vec4 shadePetal(
 
     // Internal glowing central spine & branching bioluminescent veins
     float spine = exp(-absV * 16.5) * smoothstep(0.99, 0.10, u);
-    float energyFlow = 0.72 + 0.28 * sin(u * 5.8 - animPhase * 1.15 - float(w) * 0.88);
+    float energyFlow = 0.72 + 0.28 * sin(u * 5.8 - mod(rawAnim * 1.15, TAU) - float(w) * 0.88);
 
     float veinMask = 0.0;
     if (effDetail >= 1) {
@@ -340,7 +340,7 @@ vec3 evalFilamentOnShell(
     vec3 invRad,
     mat3 rotMat,
     float shellIdx,
-    float animPhase,
+    float rawAnim,
     float physShift,
     float minDim
 ) {
@@ -359,10 +359,17 @@ vec3 evalFilamentOnShell(
     float m1 = (shellIdx < 0.5) ? 3.0 : 2.0;
     float m2 = (shellIdx < 0.5) ? 2.0 : 3.0;
     float speed = (shellIdx < 0.5) ? 0.58 : ((shellIdx < 1.5) ? -0.42 : 0.32);
-    float tShift = mod(animPhase * speed + physShift, TAU);
 
-    float curveA = 0.40 * sin(m1 * lon - tShift + shellIdx * 1.4) + 0.14 * cos(m2 * lon + tShift * 0.7);
-    float curveB = -0.36 * sin(m1 * lon + tShift * 0.85 + 2.1) + 0.12 * sin(m2 * lon - tShift);
+    // Wrap each independent angular phase to [0, TAU) right before sin/cos (never scale after mod)
+    float tBase = rawAnim * speed + physShift;
+    float t1    = mod(tBase, TAU);
+    float t07   = mod(tBase * 0.7, TAU);
+    float t085  = mod(tBase * 0.85, TAU);
+    float t05   = mod(tBase * 0.5, TAU);
+    float t04   = mod(tBase * 0.4, TAU);
+
+    float curveA = 0.40 * sin(m1 * lon - t1 + shellIdx * 1.4) + 0.14 * cos(m2 * lon + t07);
+    float curveB = -0.36 * sin(m1 * lon + t085 + 2.1) + 0.12 * sin(m2 * lon - t1);
 
     float dA = abs(lat - curveA);
     float dB = abs(lat - curveB);
@@ -373,12 +380,14 @@ vec3 evalFilamentOnShell(
     float coreB = exp(-pow(dB / (baseW * 1.1), 2.0)) * 0.72;
     float haloB = exp(-pow(dB / (baseW * 3.0), 2.0)) * 0.16;
 
-    float pulseA = 0.40 + 0.60 * pow(0.5 + 0.5 * sin(lon * 2.0 - animPhase * 1.50 + shellIdx * 2.0), 2.4);
-    float pulseB = 0.40 + 0.60 * pow(0.5 + 0.5 * sin(lon * 2.0 + animPhase * 1.18 - shellIdx * 1.3), 2.4);
+    float pulsePhaseA = mod(rawAnim * 1.50, TAU);
+    float pulsePhaseB = mod(rawAnim * 1.18, TAU);
+    float pulseA = 0.40 + 0.60 * pow(0.5 + 0.5 * sin(lon * 2.0 - pulsePhaseA + shellIdx * 2.0), 2.4);
+    float pulseB = 0.40 + 0.60 * pow(0.5 + 0.5 * sin(lon * 2.0 + pulsePhaseB - shellIdx * 1.3), 2.4);
     float latFade = smoothstep(1.32, 0.62, abs(lat));
 
-    vec3 colA = mix(pCoreColor, pFilamentColor, 0.5 + 0.5 * sin(lon - tShift * 0.5));
-    vec3 colB = mix(pFilamentColor, pPetalColor, 0.5 + 0.5 * cos(lon + tShift * 0.4));
+    vec3 colA = mix(pCoreColor, pFilamentColor, 0.5 + 0.5 * sin(lon - t05));
+    vec3 colB = mix(pFilamentColor, pPetalColor, 0.5 + 0.5 * cos(lon + t04));
 
     vec3 fil = colA * (coreA * 2.05 + haloA) * pulseA
              + colB * (coreB * 1.75 + haloB) * pulseB;
@@ -393,7 +402,7 @@ vec3 shadeEnergyCore(
     vec3 rd,
     vec3 corePos,
     float corePulse,
-    float animPhase,
+    float rawAnim,
     float lockedCalm,
     float wakeEase
 ) {
@@ -412,8 +421,8 @@ vec3 shadeEnergyCore(
 
     // Rotating 3D crystalline energy lattice inside the core
     vec3 localDir = safeNorm(closest);
-    vec2 rXZ = rot2(mod(animPhase * 0.58, TAU)) * localDir.xz;
-    vec2 rXY = rot2(mod(-animPhase * 0.40, TAU)) * vec2(rXZ.x, localDir.y);
+    vec2 rXZ = rot2(mod(rawAnim * 0.58, TAU)) * localDir.xz;
+    vec2 rXY = rot2(mod(-rawAnim * 0.40, TAU)) * vec2(rXZ.x, localDir.y);
     float lattice = pow(max(abs(rXY.x * rXY.y * rXZ.y) * 5.8, 0.0), 1.7);
     float coreLattice = lattice * exp(-d * 5.0) * 1.25;
 
@@ -423,7 +432,7 @@ vec3 shadeEnergyCore(
     float calyxGlow = exp(-dCalyx * 4.6) * 0.48;
 
     // Delicate luminous stamen spark hovering right above the core
-    vec3 stamenPos = corePos + vec3(0.0, 0.25 + 0.035 * sin(animPhase * 1.25), 0.0);
+    vec3 stamenPos = corePos + vec3(0.0, 0.25 + 0.035 * sin(mod(rawAnim * 1.25, TAU)), 0.0);
     float dStamen = length(cross(stamenPos - ro, rd));
     float stamenGlow = exp(-dStamen * 9.5) * 0.58;
 
@@ -500,7 +509,7 @@ vec3 starLayer3D(vec3 dir, float scale, float threshold, float baseSigma2, float
     return tint * mix(0.26, 2.15, mag) * star * tw;
 }
 
-vec3 sampleBackground(vec3 rd, vec2 p, float minDim, float animPhase, int effDetail) {
+vec3 sampleBackground(vec3 rd, vec2 p, float minDim, float rawAnim, int effDetail) {
     // Near-black obsidian space void
     vec3 bg = vec3(0.0009, 0.0008, 0.0024);
 
@@ -510,7 +519,7 @@ vec3 sampleBackground(vec3 rd, vec2 p, float minDim, float animPhase, int effDet
         float halo = exp(-radial * radial * 4.4);
         float softMist = exp(-radial * radial * 1.85) * 0.22;
 
-        vec2 nCoord = rd.xy * 2.6 + vec2(animPhase * 0.016, -animPhase * 0.012);
+        vec2 nCoord = rd.xy * 2.6 + vec2(rawAnim * 0.016, -rawAnim * 0.012);
         float mist = noise2(nCoord) * 0.65 + noise2(nCoord * 2.2 + vec2(7.3, 13.1)) * 0.35;
 
         vec3 atmInner = mix(pPetalColor, pCoreColor, 0.28) * 0.14;
@@ -521,18 +530,20 @@ vec3 sampleBackground(vec3 rd, vec2 p, float minDim, float animPhase, int effDet
 
     if (pParticleDensity > 0.001) {
         float df = clamp(pParticleDensity, 0.0, 2.0);
-        float tw = mod(animPhase * 0.85, TAU);
+        float tw0 = mod(rawAnim * 0.85, TAU);
         float t0 = clamp(0.936 - 0.035 * df, 0.83, 0.99);
-        vec3 stars = starLayer3D(rd, 46.0, t0, 0.0020, 11.7, tw, minDim) * 1.05;
+        vec3 stars = starLayer3D(rd, 46.0, t0, 0.0020, 11.7, tw0, minDim) * 1.05;
         if (effDetail >= 1) {
             vec3 d1 = safeNorm(mat3(0.36, -0.80, 0.48, 0.80, 0.00, -0.60, 0.48, 0.60, 0.64) * rd);
             float t1 = clamp(0.948 - 0.030 * df, 0.86, 0.992);
-            stars += starLayer3D(d1, 92.0, t1, 0.0015, 43.3, tw * 1.2, minDim) * 0.72;
+            float tw1 = mod(rawAnim * (0.85 * 1.2), TAU);
+            stars += starLayer3D(d1, 92.0, t1, 0.0015, 43.3, tw1, minDim) * 0.72;
         }
         if (effDetail >= 2) {
             vec3 d2 = safeNorm(mat3(-0.60, 0.48, 0.64, 0.80, 0.36, 0.48, 0.00, 0.80, -0.60) * rd);
             float t2 = clamp(0.958 - 0.024 * df, 0.89, 0.994);
-            stars += starLayer3D(d2, 148.0, t2, 0.0012, 89.1, tw * 0.78, minDim) * 0.48;
+            float tw2 = mod(rawAnim * (0.85 * 0.78), TAU);
+            stars += starLayer3D(d2, 148.0, t2, 0.0012, 89.1, tw2, minDim) * 0.48;
         }
         bg += stars * clamp(0.45 + 0.55 * df, 0.0, 1.8);
     }
@@ -549,8 +560,10 @@ void main() {
     float detailGain = 0.88 + 0.12 * float(pDetail);
 
     float animRate = max(pMotion, 0.0);
-    float animPhase = mod(uTime * (0.45 + 0.55 * animRate), TAU * 32.0);
-    float breathePhase = mod(uTime * (0.42 * animRate + 0.06), TAU);
+    // Unwrapped continuous base clocks; each independent angular oscillator wraps right before sin/cos/rot2
+    float rawAnim = uTime * (0.45 + 0.55 * animRate);
+    float rawBreathe = uTime * (0.42 * animRate + 0.06);
+    float breathePhase = mod(rawBreathe, TAU);
     float wakeEase = smoothstep(0.0, 2.2, clamp(uScreenOnTime, 0.0, 10.0));
 
     float corePulse = 0.5 + 0.5 * sin(mod(uTime * (0.95 * animRate + 0.25), TAU));
@@ -608,7 +621,7 @@ void main() {
     // 1. Subtle foreground cosmic bokeh particles
     if (pParticleDensity > 0.001 && effDetail >= 1) {
         float fgThresh = clamp(0.954 - 0.022 * pParticleDensity, 0.88, 0.992);
-        vec2 fgDrift = vec2(animPhase * 0.042, -animPhase * 0.072);
+        vec2 fgDrift = vec2(rawAnim * 0.042, -rawAnim * 0.072);
         vec3 fgParts = particlePlaneLayer(
             ro, rd, right, up, forward,
             max(camDist - 2.9, 1.8), 0.74, fgThresh, 0.032, fgDrift, 19.3, minDim
@@ -626,7 +639,7 @@ void main() {
         for (int w = 0; w < 5; w++) {
             if (w >= whorlCount) break;
             vec4 geom = whorlGeom(w);
-            vec4 shape = whorlShape(w, openAmt, breatheAmp, breathePhase);
+            vec4 shape = whorlShape(w, openAmt, breatheAmp, rawBreathe);
 
             float k = shape.y;
             float y0 = shape.x;
@@ -719,10 +732,10 @@ void main() {
         float tCore = dot(corePos - ro, rd);
         if (useFilaments) {
             if (fSpan2.x > 0.25 && fSpan2.x < tCore) {
-                accum += T * evalFilamentOnShell(ro + rd * fSpan2.x, rd, corePos, fInv2, fRot2, 2.0, animPhase, physShift, minDim) * lockedCalm;
+                accum += T * evalFilamentOnShell(ro + rd * fSpan2.x, rd, corePos, fInv2, fRot2, 2.0, rawAnim, physShift, minDim) * lockedCalm;
             }
             if (fSpan1.x > 0.25 && fSpan1.x < tCore) {
-                accum += T * evalFilamentOnShell(ro + rd * fSpan1.x, rd, corePos, fInv1, fRot1, 1.0, animPhase, physShift, minDim) * lockedCalm;
+                accum += T * evalFilamentOnShell(ro + rd * fSpan1.x, rd, corePos, fInv1, fRot1, 1.0, rawAnim, physShift, minDim) * lockedCalm;
             }
         }
 
@@ -736,41 +749,41 @@ void main() {
             int w = hitWhorl[i];
 
             if (useFilaments && !innerFrontDone && fSpan0.x > 0.25 && h.x >= fSpan0.x) {
-                accum += T * evalFilamentOnShell(ro + rd * fSpan0.x, rd, corePos, fInv0, fRot0, 0.0, animPhase, physShift, minDim) * lockedCalm;
+                accum += T * evalFilamentOnShell(ro + rd * fSpan0.x, rd, corePos, fInv0, fRot0, 0.0, rawAnim, physShift, minDim) * lockedCalm;
                 innerFrontDone = true;
             }
 
             if (!coreInjected && h.x >= tCore) {
-                accum += T * shadeEnergyCore(ro, rd, corePos, corePulse, animPhase, lockedCalm, wakeEase);
+                accum += T * shadeEnergyCore(ro, rd, corePos, corePulse, rawAnim, lockedCalm, wakeEase);
                 coreInjected = true;
             }
 
             vec4 geom = whorlGeom(w);
-            vec4 shape = whorlShape(w, openAmt, breatheAmp, breathePhase);
-            vec4 pShade = shadePetal(ro, rd, h, w, geom, shape, corePos, corePulse, animPhase, detailGain, lockedCalm, effDetail);
+            vec4 shape = whorlShape(w, openAmt, breatheAmp, rawBreathe);
+            vec4 pShade = shadePetal(ro, rd, h, w, geom, shape, corePos, corePulse, rawAnim, detailGain, lockedCalm, effDetail);
 
             accum += T * pShade.rgb;
             T *= (1.0 - pShade.a);
         }
 
         if (useFilaments && !innerFrontDone && fSpan0.x > 0.25 && T > 0.02) {
-            accum += T * evalFilamentOnShell(ro + rd * fSpan0.x, rd, corePos, fInv0, fRot0, 0.0, animPhase, physShift, minDim) * lockedCalm;
+            accum += T * evalFilamentOnShell(ro + rd * fSpan0.x, rd, corePos, fInv0, fRot0, 0.0, rawAnim, physShift, minDim) * lockedCalm;
         }
 
         if (!coreInjected && T > 0.02) {
-            accum += T * shadeEnergyCore(ro, rd, corePos, corePulse, animPhase, lockedCalm, wakeEase);
+            accum += T * shadeEnergyCore(ro, rd, corePos, corePulse, rawAnim, lockedCalm, wakeEase);
         }
 
         // 4. Back-half plasma filament crossings shining softly through translucent petals
         if (useFilaments && T > 0.02) {
             if (fSpan0.y > tCore) {
-                accum += T * evalFilamentOnShell(ro + rd * fSpan0.y, rd, corePos, fInv0, fRot0, 0.0, animPhase, physShift, minDim) * lockedCalm * 0.85;
+                accum += T * evalFilamentOnShell(ro + rd * fSpan0.y, rd, corePos, fInv0, fRot0, 0.0, rawAnim, physShift, minDim) * lockedCalm * 0.85;
             }
             if (fSpan1.y > tCore) {
-                accum += T * evalFilamentOnShell(ro + rd * fSpan1.y, rd, corePos, fInv1, fRot1, 1.0, animPhase, physShift, minDim) * lockedCalm * 0.85;
+                accum += T * evalFilamentOnShell(ro + rd * fSpan1.y, rd, corePos, fInv1, fRot1, 1.0, rawAnim, physShift, minDim) * lockedCalm * 0.85;
             }
             if (shellCount >= 3 && fSpan2.y > tCore) {
-                accum += T * evalFilamentOnShell(ro + rd * fSpan2.y, rd, corePos, fInv2, fRot2, 2.0, animPhase, physShift, minDim) * lockedCalm * 0.80;
+                accum += T * evalFilamentOnShell(ro + rd * fSpan2.y, rd, corePos, fInv2, fRot2, 2.0, rawAnim, physShift, minDim) * lockedCalm * 0.80;
             }
         }
     }
@@ -779,14 +792,14 @@ void main() {
     if (T > 0.015) {
         if (pParticleDensity > 0.001) {
             float midThresh = clamp(0.920 - 0.038 * pParticleDensity, 0.82, 0.988);
-            vec2 midDrift = vec2(-animPhase * 0.024, -animPhase * 0.042);
+            vec2 midDrift = vec2(-rawAnim * 0.024, -rawAnim * 0.042);
             vec3 midParts = particlePlaneLayer(
                 ro, rd, right, up, forward,
                 camDist + 1.8, 1.35, midThresh, 0.019, midDrift, 57.1, minDim
             );
             accum += T * midParts * 0.70 * clamp(pParticleDensity, 0.0, 2.0);
         }
-        accum += T * sampleBackground(rd, p, minDim, animPhase, effDetail);
+        accum += T * sampleBackground(rd, p, minDim, rawAnim, effDetail);
     }
 
     // Subtle atmospheric depth separation veil around core
