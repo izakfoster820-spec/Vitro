@@ -1,0 +1,218 @@
+{
+  "schema": 1,
+  "id": "aether-bloom",
+  "name": "Aether Bloom",
+  "version": "1.0.0",
+  "author": "Vitro",
+  "description": "Monumental translucent alien cosmic flower suspended in deep space with layered crystalline petals, pulsing energy core, weaving plasma filaments, and multi-depth cosmic particles.",
+  "license": "MIT",
+  "post": {
+    "exposure": 1.05,
+    "tonemap": "aces",
+    "bloom": {
+      "enabled": true,
+      "threshold": 1.05,
+      "knee": 0.55,
+      "intensity": 0.68,
+      "radius": 0.85
+    }
+  },
+  "params": [
+    {
+      "id": "pCoreColor",
+      "type": "color",
+      "label": "Core energy",
+      "group": "Aether Bloom",
+      "default": "#7CF6FF"
+    },
+    {
+      "id": "pPetalColor",
+      "type": "color",
+      "label": "Petal crystal",
+      "group": "Aether Bloom",
+      "default": "#6E44FF"
+    },
+    {
+      "id": "pFilamentColor",
+      "type": "color",
+      "label": "Plasma accent",
+      "group": "Aether Bloom",
+      "default": "#FF38B8"
+    },
+    {
+      "id": "pPalette",
+      "type": "enum",
+      "label": "Atmosphere",
+      "group": "Aether Bloom",
+      "default": "Aether",
+      "options": ["Aether", "Nebula", "Prism", "Abyss"]
+    },
+    {
+      "id": "pCoreIntensity",
+      "type": "float",
+      "label": "Core radiance",
+      "group": "Aether Bloom",
+      "default": 1.15,
+      "min": 0.4,
+      "max": 2.2,
+      "step": 0.05
+    },
+    {
+      "id": "pBloomScale",
+      "type": "float",
+      "label": "Flower scale",
+      "group": "Aether Bloom",
+      "default": 1.0,
+      "min": 0.65,
+      "max": 1.35,
+      "step": 0.05
+    },
+    {
+      "id": "pMotion",
+      "type": "float",
+      "label": "Animation intensity",
+      "group": "Motion & Life",
+      "default": 0.85,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pPetalOpen",
+      "type": "float",
+      "label": "Blossom openness",
+      "group": "Motion & Life",
+      "default": 0.55,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05
+    },
+    {
+      "id": "pUnlockSweep",
+      "type": "bool",
+      "label": "Unlock sweep",
+      "group": "Motion & Life",
+      "default": true
+    },
+    {
+      "id": "pDetail",
+      "type": "enum",
+      "label": "Visual detail",
+      "group": "Detail & Scale",
+      "default": "Balanced",
+      "options": ["Low", "Balanced", "High"]
+    },
+    {
+      "id": "pParticleDensity",
+      "type": "float",
+      "label": "Particle density",
+      "group": "Detail & Scale",
+      "default": 0.85,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pFilaments",
+      "type": "float",
+      "label": "Plasma filaments",
+      "group": "Detail & Scale",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    },
+    {
+      "id": "pCrystalSheen",
+      "type": "bool",
+      "label": "Crystal caustics",
+      "group": "Detail & Scale",
+      "default": true
+    },
+    {
+      "id": "pAtmosphere",
+      "type": "bool",
+      "label": "Atmospheric halo",
+      "group": "Detail & Scale",
+      "default": true
+    }
+  ],
+  "presets": [
+    {
+      "name": "Aether Bloom",
+      "values": {
+        "pCoreColor": "#7CF6FF",
+        "pPetalColor": "#6E44FF",
+        "pFilamentColor": "#FF38B8",
+        "pPalette": "Aether",
+        "pCoreIntensity": 1.15,
+        "pBloomScale": 1.0,
+        "pMotion": 0.85,
+        "pPetalOpen": 0.55,
+        "pUnlockSweep": true,
+        "pDetail": "Balanced",
+        "pParticleDensity": 0.85,
+        "pFilaments": 1.0,
+        "pCrystalSheen": true,
+        "pAtmosphere": true
+      }
+    },
+    {
+      "name": "Ultraviolet Pulse",
+      "values": {
+        "pCoreColor": "#9AF8FF",
+        "pPetalColor": "#8638FF",
+        "pFilamentColor": "#FF2CA8",
+        "pPalette": "Nebula",
+        "pCoreIntensity": 1.3,
+        "pBloomScale": 1.05,
+        "pMotion": 1.05,
+        "pPetalOpen": 0.65,
+        "pUnlockSweep": true,
+        "pDetail": "Balanced",
+        "pParticleDensity": 1.0,
+        "pFilaments": 1.25,
+        "pCrystalSheen": true,
+        "pAtmosphere": true
+      }
+    },
+    {
+      "name": "Cryo Lotus",
+      "values": {
+        "pCoreColor": "#C8FCFF",
+        "pPetalColor": "#3C6BFF",
+        "pFilamentColor": "#B55BFF",
+        "pPalette": "Prism",
+        "pCoreIntensity": 1.1,
+        "pBloomScale": 1.0,
+        "pMotion": 0.7,
+        "pPetalOpen": 0.5,
+        "pUnlockSweep": true,
+        "pDetail": "Balanced",
+        "pParticleDensity": 0.85,
+        "pFilaments": 0.9,
+        "pCrystalSheen": true,
+        "pAtmosphere": true
+      }
+    },
+    {
+      "name": "Mobile Lite",
+      "values": {
+        "pCoreColor": "#7CF6FF",
+        "pPetalColor": "#6E44FF",
+        "pFilamentColor": "#FF38B8",
+        "pPalette": "Abyss",
+        "pCoreIntensity": 1.1,
+        "pBloomScale": 1.0,
+        "pMotion": 0.75,
+        "pPetalOpen": 0.55,
+        "pUnlockSweep": true,
+        "pDetail": "Low",
+        "pParticleDensity": 0.55,
+        "pFilaments": 0.75,
+        "pCrystalSheen": false,
+        "pAtmosphere": false
+      }
+    }
+  ]
+}
