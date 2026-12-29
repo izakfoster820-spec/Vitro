@@ -351,6 +351,7 @@ private fun StudioFloatingTopChrome(
             statsFlow = viewModel.frameStats,
             effectiveTier = state.effectiveTier,
             governorReason = state.governorReason,
+            thermalStatus = state.thermalStatus,
         )
 
         val banner = state.statusBanner

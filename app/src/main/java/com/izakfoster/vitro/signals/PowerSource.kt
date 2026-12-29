@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.Build
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,8 +54,9 @@ class PowerSource(
 
     private val thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
         val level = mapThermalStatus(status)
+        val rawStatus = mapRawThermalStatus(status)
         updateSnapshot { current ->
-            current.copy(thermalLevel = level)
+            current.copy(thermalLevel = level, thermalStatus = rawStatus)
         }
     }
 
@@ -96,20 +98,25 @@ class PowerSource(
 
             val (percent, charging) = parseBatteryIntent(stickyBattery)
             val powerSave = runCatching { powerManager?.isPowerSaveMode == true }.getOrDefault(false)
-            val thermal = runCatching {
-                mapThermalStatus(powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE)
-            }.getOrDefault(ThermalLevel.NONE)
+            val pm = powerManager
+            val rawThermalCode: Int? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
+                runCatching { pm.currentThermalStatus }.getOrNull()
+            } else {
+                null
+            }
+            val thermal = rawThermalCode?.let(::mapThermalStatus) ?: ThermalLevel.NONE
+            val thermalStatus = rawThermalCode?.let(::mapRawThermalStatus) ?: ThermalStatus.UNAVAILABLE
 
             initial = PowerSnapshot(
                 batteryPercent = percent,
                 isCharging = charging,
                 isPowerSaveMode = powerSave,
                 thermalLevel = thermal,
+                thermalStatus = thermalStatus,
             )
             _snapshot.value = initial
 
-            val pm = powerManager
-            if (pm != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
                 try {
                     pm.addThermalStatusListener(appContext.mainExecutor, thermalListener)
                     thermalRegistered = true
@@ -184,6 +191,17 @@ class PowerSource(
             status == PowerManager.THERMAL_STATUS_MODERATE -> ThermalLevel.MODERATE
             status == PowerManager.THERMAL_STATUS_LIGHT -> ThermalLevel.LIGHT
             else -> ThermalLevel.NONE
+        }
+
+        fun mapRawThermalStatus(status: Int): ThermalStatus = when (status) {
+            PowerManager.THERMAL_STATUS_NONE -> ThermalStatus.NONE
+            PowerManager.THERMAL_STATUS_LIGHT -> ThermalStatus.LIGHT
+            PowerManager.THERMAL_STATUS_MODERATE -> ThermalStatus.MODERATE
+            PowerManager.THERMAL_STATUS_SEVERE -> ThermalStatus.SEVERE
+            PowerManager.THERMAL_STATUS_CRITICAL -> ThermalStatus.CRITICAL
+            PowerManager.THERMAL_STATUS_EMERGENCY -> ThermalStatus.EMERGENCY
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> ThermalStatus.SHUTDOWN
+            else -> ThermalStatus.UNAVAILABLE
         }
     }
 }

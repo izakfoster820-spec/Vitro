@@ -38,6 +38,79 @@ enum class HdrFormat(
     ),
 }
 
+data class GpuTimerQuerySupport(
+    val extensionAdvertised: Boolean = false,
+    val supported: Boolean = false,
+    val counterBits: Int = 0,
+    val unavailableReason: String? = "Not probed",
+)
+
+internal interface GpuTimerProbeBackend {
+    fun getTimeElapsedCounterBits(): Pair<Int, Int> // (bits, glError)
+    fun queryGpuDisjoint(): Int // glError
+    fun genSingleQuery(): Pair<Int, Int> // (queryId, glError)
+    fun beginTimeElapsed(queryId: Int): Int // glError
+    fun endTimeElapsed(): Int // glError
+    fun queryResultAvailable(queryId: Int): Pair<Boolean, Int> // (available, glError)
+    fun queryResultUiv(queryId: Int): Int // glError
+    fun deleteSingleQuery(queryId: Int)
+    fun drainErrors()
+}
+
+private object Gles30GpuTimerProbeBackend : GpuTimerProbeBackend {
+    override fun getTimeElapsedCounterBits(): Pair<Int, Int> {
+        val buf = IntArray(1)
+        GLES30.glGetQueryiv(GlCaps.GL_TIME_ELAPSED_EXT, GlCaps.GL_QUERY_COUNTER_BITS_EXT, buf, 0)
+        return buf[0] to GLES30.glGetError()
+    }
+
+    override fun queryGpuDisjoint(): Int {
+        val buf = IntArray(1)
+        GLES30.glGetIntegerv(GlCaps.GL_GPU_DISJOINT_EXT, buf, 0)
+        return GLES30.glGetError()
+    }
+
+    override fun genSingleQuery(): Pair<Int, Int> {
+        val ids = IntArray(1)
+        GLES30.glGenQueries(1, ids, 0)
+        return ids[0] to GLES30.glGetError()
+    }
+
+    override fun beginTimeElapsed(queryId: Int): Int {
+        GLES30.glBeginQuery(GlCaps.GL_TIME_ELAPSED_EXT, queryId)
+        return GLES30.glGetError()
+    }
+
+    override fun endTimeElapsed(): Int {
+        GLES30.glEndQuery(GlCaps.GL_TIME_ELAPSED_EXT)
+        return GLES30.glGetError()
+    }
+
+    override fun queryResultAvailable(queryId: Int): Pair<Boolean, Int> {
+        val buf = IntArray(1)
+        GLES30.glGetQueryObjectuiv(queryId, GLES30.GL_QUERY_RESULT_AVAILABLE, buf, 0)
+        return (buf[0] != 0) to GLES30.glGetError()
+    }
+
+    override fun queryResultUiv(queryId: Int): Int {
+        val buf = IntArray(1)
+        GLES30.glGetQueryObjectuiv(queryId, GLES30.GL_QUERY_RESULT, buf, 0)
+        return GLES30.glGetError()
+    }
+
+    override fun deleteSingleQuery(queryId: Int) {
+        if (queryId != 0) {
+            GLES30.glDeleteQueries(1, intArrayOf(queryId), 0)
+        }
+    }
+
+    override fun drainErrors() {
+        while (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
+            // drain
+        }
+    }
+}
+
 data class GlCaps(
     val glVersion: String,
     val renderer: String,
@@ -46,10 +119,17 @@ data class GlCaps(
     val extensions: Set<String>,
     val hdrFormat: HdrFormat,
     val isSoftwareRenderer: Boolean,
+    val gpuTimerQuery: GpuTimerQuerySupport = GpuTimerQuerySupport(),
 ) {
     companion object {
         const val EXT_COLOR_BUFFER_FLOAT: String = "GL_EXT_color_buffer_float"
         const val EXT_COLOR_BUFFER_HALF_FLOAT: String = "GL_EXT_color_buffer_half_float"
+        const val EXT_DISJOINT_TIMER_QUERY: String = "GL_EXT_disjoint_timer_query"
+
+        // Khronos GL_EXT_disjoint_timer_query token constants (not exposed on android.opengl.GLES30).
+        const val GL_QUERY_COUNTER_BITS_EXT: Int = 0x8864
+        const val GL_TIME_ELAPSED_EXT: Int = 0x88BF
+        const val GL_GPU_DISJOINT_EXT: Int = 0x8FBB
 
         private val SOFTWARE_RENDERER_MARKERS = listOf(
             "swiftshader",
@@ -81,8 +161,112 @@ data class GlCaps(
         }
 
         /**
+         * Probes `GL_EXT_disjoint_timer_query` capability on the current GLES 3.0 context using
+         * a complete, non-blocking query lifecycle with strict error draining and cleanup so
+         * probing never leaves GL state corrupted.
+         */
+        internal fun probeGpuTimerQuery(
+            extensions: Set<String>,
+            backend: GpuTimerProbeBackend = Gles30GpuTimerProbeBackend,
+        ): GpuTimerQuerySupport {
+            if (!extensions.contains(EXT_DISJOINT_TIMER_QUERY)) {
+                return GpuTimerQuerySupport(
+                    extensionAdvertised = false,
+                    supported = false,
+                    counterBits = 0,
+                    unavailableReason = "Extension $EXT_DISJOINT_TIMER_QUERY not advertised",
+                )
+            }
+
+            fun fail(reason: String, bits: Int = 0): GpuTimerQuerySupport = GpuTimerQuerySupport(
+                extensionAdvertised = true,
+                supported = false,
+                counterBits = bits,
+                unavailableReason = reason,
+            )
+
+            var queryId = 0
+            var queryActive = false
+            try {
+                backend.drainErrors()
+
+                val (counterBits, bitsErr) = backend.getTimeElapsedCounterBits()
+                if (bitsErr != GLES30.GL_NO_ERROR) {
+                    return fail("glGetQueryiv(GL_QUERY_COUNTER_BITS_EXT) error 0x${bitsErr.toString(16)}")
+                }
+                if (counterBits <= 0) {
+                    return fail("GL_QUERY_COUNTER_BITS_EXT returned $counterBits (timer unsupported)", bits = counterBits)
+                }
+
+                val disjointErr = backend.queryGpuDisjoint()
+                if (disjointErr != GLES30.GL_NO_ERROR) {
+                    return fail("glGetIntegerv(GL_GPU_DISJOINT_EXT) error 0x${disjointErr.toString(16)}", bits = counterBits)
+                }
+
+                val (genId, genErr) = backend.genSingleQuery()
+                if (genErr != GLES30.GL_NO_ERROR || genId == 0) {
+                    return fail("glGenQueries failed (err=0x${genErr.toString(16)}, id=$genId)", bits = counterBits)
+                }
+                queryId = genId
+
+                val beginErr = backend.beginTimeElapsed(queryId)
+                if (beginErr != GLES30.GL_NO_ERROR) {
+                    return fail("glBeginQuery(GL_TIME_ELAPSED_EXT) error 0x${beginErr.toString(16)}", bits = counterBits)
+                }
+                queryActive = true
+
+                val endErr = backend.endTimeElapsed()
+                queryActive = false
+                if (endErr != GLES30.GL_NO_ERROR) {
+                    return fail("glEndQuery(GL_TIME_ELAPSED_EXT) error 0x${endErr.toString(16)}", bits = counterBits)
+                }
+
+                val (available, availErr) = backend.queryResultAvailable(queryId)
+                if (availErr != GLES30.GL_NO_ERROR) {
+                    return fail("glGetQueryObjectuiv(GL_QUERY_RESULT_AVAILABLE) error 0x${availErr.toString(16)}", bits = counterBits)
+                }
+
+                if (available) {
+                    val resultErr = backend.queryResultUiv(queryId)
+                    if (resultErr != GLES30.GL_NO_ERROR) {
+                        return fail("glGetQueryObjectuiv(GL_QUERY_RESULT) error 0x${resultErr.toString(16)}", bits = counterBits)
+                    }
+                }
+
+                return GpuTimerQuerySupport(
+                    extensionAdvertised = true,
+                    supported = true,
+                    counterBits = counterBits,
+                    unavailableReason = null,
+                )
+            } catch (t: Throwable) {
+                return fail("GPU timer probe threw ${t::class.java.simpleName}: ${t.message ?: "error"}")
+            } finally {
+                if (queryActive) {
+                    try {
+                        backend.endTimeElapsed()
+                    } catch (_: Throwable) {
+                        // Best-effort probe cleanup.
+                    }
+                }
+                if (queryId != 0) {
+                    try {
+                        backend.deleteSingleQuery(queryId)
+                    } catch (_: Throwable) {
+                        // Best-effort probe cleanup.
+                    }
+                }
+                try {
+                    backend.drainErrors()
+                } catch (_: Throwable) {
+                    // Best-effort probe cleanup.
+                }
+            }
+        }
+
+        /**
          * Queries the currently bound OpenGL ES 3.0 context and probes the HDR format ladder
-         * via real FBO completeness checks (`glCheckFramebufferStatus`).
+         * via real FBO completeness checks (`glCheckFramebufferStatus`) and optional GPU timer queries.
          */
         fun queryCurrentContext(forceLdr: Boolean = false): GlCaps {
             val version = GLES30.glGetString(GLES30.GL_VERSION).orEmpty()
@@ -99,6 +283,7 @@ data class GlCaps(
             } else {
                 probeHdrFormat(candidateHdrFormats(extensions))
             }
+            val gpuTimerQuery = probeGpuTimerQuery(extensions)
 
             return GlCaps(
                 glVersion = version,
@@ -108,6 +293,7 @@ data class GlCaps(
                 extensions = extensions,
                 hdrFormat = hdrFormat,
                 isSoftwareRenderer = isSoftwareRendererName(renderer),
+                gpuTimerQuery = gpuTimerQuery,
             )
         }
 

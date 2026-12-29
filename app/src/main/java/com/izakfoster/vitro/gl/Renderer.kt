@@ -44,6 +44,7 @@ class Renderer {
     private var activeScene: LoadedScene? = null
     private var colorSampleTarget: RenderTarget? = null
     private var colorSampleBuffer: ByteBuffer? = null
+    private val gpuPassTimer = GpuPassTimer()
 
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
@@ -52,6 +53,9 @@ class Renderer {
         private set
 
     var isSafeMode: Boolean = true
+        private set
+
+    var lastFrameRenderedScene: Boolean = false
         private set
 
     var programCompileCount: Int = 0
@@ -68,6 +72,12 @@ class Renderer {
 
     val sceneHeight: Int
         get() = hdrTargets?.sceneTarget?.height ?: 0
+
+    fun resetGpuTimingStats() {
+        gpuPassTimer.resetStats()
+    }
+
+    fun gpuTimingSnapshot(): GpuTimingSnapshot = gpuPassTimer.snapshot()
 
     /**
      * Initializes or re-initializes all engine GL passes for the current context.
@@ -87,7 +97,9 @@ class Renderer {
         hdrTargets = HdrTargets(caps.hdrFormat)
         bloomPass = BloomPass.create()
         compositePass = CompositePass.create()
+        gpuPassTimer.init(caps.gpuTimerQuery)
         isSafeMode = true
+        lastFrameRenderedScene = false
         isInitialized = true
 
         checkGlError("Renderer.init")
@@ -189,7 +201,9 @@ class Renderer {
         postOverride: PostSpec?,
         tier: TierProfile,
         onColorSample: ((rgba: ByteArray, width: Int, height: Int) -> Unit)? = null,
+        recordGpuTimingStats: Boolean = true,
     ) {
+        lastFrameRenderedScene = false
         if (!isInitialized || surfaceWidth <= 0 || surfaceHeight <= 0) return
 
         val scene = activeScene
@@ -215,37 +229,69 @@ class Renderer {
         }
         val post = postOverride ?: scene.defaultPost
 
-        // Pass 1: Scene -> HDR target at tier-scaled resolution
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneTarget.fboId)
-        GLES30.glViewport(0, 0, sceneTarget.width, sceneTarget.height)
-        scene.program.bind(
-            timeSec = timeSec,
-            sceneWidth = sceneTarget.width,
-            sceneHeight = sceneTarget.height,
-            inputs = inputs,
-            quality = tier.uQuality,
-            paramValues = paramValues,
-            textures = scene.textures,
-        )
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        // Non-blocking poll of previously issued GPU timer queries before opening new ones.
+        gpuPassTimer.pollCompletedQueries()
 
-        for (i in scene.textures.indices) {
-            val unit = scene.textures[i].slot ?: i
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        // Pass 1: Scene -> HDR target at tier-scaled resolution
+        val sceneTimed = gpuPassTimer.beginPass(GpuPass.SCENE, recordInStats = recordGpuTimingStats)
+        try {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneTarget.fboId)
+            GLES30.glViewport(0, 0, sceneTarget.width, sceneTarget.height)
+            scene.program.bind(
+                timeSec = timeSec,
+                sceneWidth = sceneTarget.width,
+                sceneHeight = sceneTarget.height,
+                inputs = inputs,
+                quality = tier.uQuality,
+                paramValues = paramValues,
+                textures = scene.textures,
+            )
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+
+            for (i in scene.textures.indices) {
+                val unit = scene.textures[i].slot ?: i
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            }
+        } finally {
+            if (sceneTimed) {
+                gpuPassTimer.endPass(GpuPass.SCENE)
+            }
         }
 
         // Passes 2..4: Dual-Kawase bloom (skipped entirely when disabled or intensity == 0)
-        val bloomTextureId = bloom.execute(targets, post.bloom)
+        val bloomActive = post.bloom.enabled && post.bloom.intensity > 0f && targets.bloomDownTargets.isNotEmpty()
+        val bloomTextureId = if (bloomActive) {
+            val bloomTimed = gpuPassTimer.beginPass(GpuPass.BLOOM, recordInStats = recordGpuTimingStats)
+            try {
+                bloom.execute(targets, post.bloom)
+            } finally {
+                if (bloomTimed) {
+                    gpuPassTimer.endPass(GpuPass.BLOOM)
+                }
+            }
+        } else {
+            gpuPassTimer.recordPassSkipped(GpuPass.BLOOM)
+            0
+        }
 
         // Pass 5: Native-resolution composite -> default framebuffer
-        composite.execute(
-            surfaceWidth = surfaceWidth,
-            surfaceHeight = surfaceHeight,
-            sceneTextureId = sceneTarget.textureId,
-            bloomTextureId = bloomTextureId,
-            post = post,
-        )
+        val compositeTimed = gpuPassTimer.beginPass(GpuPass.COMPOSITE, recordInStats = recordGpuTimingStats)
+        try {
+            composite.execute(
+                surfaceWidth = surfaceWidth,
+                surfaceHeight = surfaceHeight,
+                sceneTextureId = sceneTarget.textureId,
+                bloomTextureId = bloomTextureId,
+                post = post,
+            )
+        } finally {
+            if (compositeTimed) {
+                gpuPassTimer.endPass(GpuPass.COMPOSITE)
+            }
+        }
+
+        lastFrameRenderedScene = true
 
         if (onColorSample != null) {
             captureColorSample(
@@ -388,7 +434,12 @@ class Renderer {
         colorSampleTarget = null
     }
 
-    fun release() {
+    fun release(contextLost: Boolean = false) {
+        if (contextLost) {
+            gpuPassTimer.onContextLost()
+        } else {
+            gpuPassTimer.release()
+        }
         activeScene?.release()
         activeScene = null
         hdrTargets?.release()
@@ -403,6 +454,7 @@ class Renderer {
         glCaps = null
         isInitialized = false
         isSafeMode = true
+        lastFrameRenderedScene = false
     }
 
     private fun checkGlError(tag: String) {

@@ -144,4 +144,18 @@ class PowerGovernorTest {
         assertEquals(TierProfile.ULTRA, light.effectiveTier)
         assertNull(light.reason)
     }
+
+    @Test
+    fun rawThermalStatusMappingDistinguishesSupportedStatesFromUnavailable() {
+        assertEquals(ThermalStatus.NONE, PowerSource.mapRawThermalStatus(0))
+        assertEquals(ThermalStatus.LIGHT, PowerSource.mapRawThermalStatus(1))
+        assertEquals(ThermalStatus.MODERATE, PowerSource.mapRawThermalStatus(2))
+        assertEquals(ThermalStatus.SEVERE, PowerSource.mapRawThermalStatus(3))
+        assertEquals(ThermalStatus.CRITICAL, PowerSource.mapRawThermalStatus(4))
+        assertEquals(ThermalStatus.EMERGENCY, PowerSource.mapRawThermalStatus(5))
+        assertEquals(ThermalStatus.SHUTDOWN, PowerSource.mapRawThermalStatus(6))
+        assertEquals(ThermalStatus.UNAVAILABLE, PowerSource.mapRawThermalStatus(-1))
+        assertEquals(ThermalStatus.UNAVAILABLE, PowerSource.mapRawThermalStatus(99))
+        assertEquals("N/A", ThermalStatus.UNAVAILABLE.label)
+    }
 }

@@ -10,11 +10,28 @@ enum class ThermalLevel {
     CRITICAL,
 }
 
+/**
+ * Raw Android OS thermal status (`PowerManager.getCurrentThermalStatus()`, API 29+), kept
+ * separate from measured rendering performance and explicitly reporting [UNAVAILABLE] ("N/A")
+ * when unsupported or unreadable. Note: OS thermal status alone does not prove GPU throttling.
+ */
+enum class ThermalStatus(val label: String) {
+    NONE("None"),
+    LIGHT("Light"),
+    MODERATE("Moderate"),
+    SEVERE("Severe"),
+    CRITICAL("Critical"),
+    EMERGENCY("Emergency"),
+    SHUTDOWN("Shutdown"),
+    UNAVAILABLE("N/A"),
+}
+
 data class PowerSnapshot(
     val batteryPercent: Int = 100,
     val isCharging: Boolean = false,
     val isPowerSaveMode: Boolean = false,
     val thermalLevel: ThermalLevel = ThermalLevel.NONE,
+    val thermalStatus: ThermalStatus = ThermalStatus.UNAVAILABLE,
 )
 
 data class PowerDecision(

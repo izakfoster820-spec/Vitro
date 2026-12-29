@@ -41,6 +41,7 @@ data class RenderConfig(
 
 data class FrameStats(
     val fps: Float = 0f,
+    /** Retained EMA of total frame+swap duration (explicitly EMA; never p50/p95/p99). */
     val frameMs: Float = 0f,
     val tier: TierProfile = TierProfile.BALANCED,
     val hdrFormat: HdrFormat = HdrFormat.RGBA8,
@@ -48,6 +49,8 @@ data class FrameStats(
     val sceneWidth: Int = 0,
     val sceneHeight: Int = 0,
     val glRenderer: String = "",
+    val glVendor: String = "",
+    val glVersion: String = "",
     val errorMessage: String? = null,
     val contextGeneration: Int = 0,
     val programCompileCount: Int = 0,
@@ -55,6 +58,9 @@ data class FrameStats(
     val glErrorCount: Int = 0,
     val appliedConfigRevision: Long = 0L,
     val activePackageId: String? = null,
+    val cpuStats: CpuFrameStatsSnapshot = CpuFrameStatsSnapshot(),
+    val gpuStats: GpuTimingSnapshot = GpuTimingSnapshot(),
+    val pacingStats: FramePacingSnapshot = FramePacingSnapshot(),
 )
 
 /**
@@ -100,6 +106,8 @@ class RenderThread(
     private val renderer = Renderer()
     private val watchdog = FrameWatchdog(clock)
     private val recoveryTracker = ContextRecoveryTracker(clock)
+    private val cpuStatsTracker = CpuFrameStatsTracker()
+    private val pacingTracker = FramePacingTracker()
 
     private var choreographer: Choreographer? = null
     private var glCaps: GlCaps? = null
@@ -361,6 +369,12 @@ class RenderThread(
         }
     }
 
+    private fun resetPerformanceStats() {
+        cpuStatsTracker.reset()
+        pacingTracker.reset()
+        renderer.resetGpuTimingStats()
+    }
+
     private fun handleSetGate(open: Boolean) {
         if (isReleased.get()) return
         if (open == gateOpen) return
@@ -375,6 +389,7 @@ class RenderThread(
             statsWindowStartNanos = clock.monotonicNanos()
             statsWindowFrames = 0
             watchdog.onGateOpened()
+            resetPerformanceStats()
 
             if (eglCore.hasWindowSurface && !detachRequested.get() && renderState != RenderState.FAILED) {
                 // §3.6: first frame on gate-open draws immediately with fresh inputs.
@@ -384,6 +399,7 @@ class RenderThread(
         } else {
             cancelVsync()
             watchdog.onGateClosed()
+            resetPerformanceStats()
             lastTimeTickNanos = 0L
         }
         publishStats()
@@ -399,6 +415,7 @@ class RenderThread(
             updatePacingForTier(cfg.effectiveTier)
             applySurfaceFrameRateHint(attachedSurface, effectiveFps)
             watchdog.reset()
+            resetPerformanceStats()
             if (eglCore.isInitialized && surfaceWidth > 0 && surfaceHeight > 0) {
                 renderer.onSurfaceResized(surfaceWidth, surfaceHeight, cfg.effectiveTier)
             }
@@ -416,6 +433,7 @@ class RenderThread(
             renderState = RenderState.SAFE_MODE
             lastErrorMessage = null
             appliedConfigRevision = cfg.configRevision
+            resetPerformanceStats()
             publishStats()
             return
         }
@@ -506,6 +524,7 @@ class RenderThread(
                 renderState = RenderState.OK
                 lastErrorMessage = null
                 watchdog.reset()
+                resetPerformanceStats()
                 colorSamplePending = true
                 framesUntilColorSample = INITIAL_COLOR_SAMPLE_DELAY_FRAMES
                 colorSampleEarliestNanos = 0L
@@ -523,6 +542,7 @@ class RenderThread(
 
     private fun handleDetachSurface() {
         cancelVsync()
+        pacingTracker.onDiscontinuity()
         eglCore.destroyWindowSurface()
         attachedSurface = null
         detachRequested.set(false)
@@ -566,7 +586,7 @@ class RenderThread(
         if (surfaceWidth <= 0 || surfaceHeight <= 0) return false
         if (renderState == RenderState.FAILED) return false
 
-        val startNanos = clock.monotonicNanos()
+        val cpuStartNanos = clock.monotonicNanos()
         if (advanceTime) {
             if (lastTimeTickNanos != 0L) {
                 val dtSec = (frameTimeNanos - lastTimeTickNanos) / 1_000_000_000.0
@@ -577,6 +597,10 @@ class RenderThread(
 
         try {
             if (!eglCore.makeWindowCurrent()) {
+                if (advanceTime && gateOpen) {
+                    cpuStatsTracker.recordInvalidFrame()
+                    pacingTracker.onDiscontinuity()
+                }
                 return handleSwapFailure(SwapResult.SURFACE_LOST)
             }
             val frameInputs = inputSampler?.invoke(frameTimeNanos)?.also { inputs = it } ?: inputs
@@ -586,11 +610,17 @@ class RenderThread(
                     framesUntilColorSample--
                     false
                 } else {
-                    startNanos >= colorSampleEarliestNanos
+                    cpuStartNanos >= colorSampleEarliestNanos
                 }
             } else {
                 false
             }
+            val recordSustainedGpu =
+                advanceTime &&
+                    gateOpen &&
+                    renderState == RenderState.OK &&
+                    !shouldSampleColors &&
+                    cpuStatsTracker.isWarmupComplete
             renderer.renderFrame(
                 timeSec = visibleTimeSec,
                 inputs = frameInputs,
@@ -600,7 +630,7 @@ class RenderThread(
                 onColorSample = if (shouldSampleColors && sampleCallback != null) {
                     { rgba, w, h ->
                         colorSamplePending = false
-                        lastColorSampleNanos = startNanos
+                        lastColorSampleNanos = cpuStartNanos
                         runCatching {
                             sampleCallback(rgba, w, h)
                         }.onFailure { t ->
@@ -610,23 +640,59 @@ class RenderThread(
                 } else {
                     null
                 },
+                recordGpuTimingStats = recordSustainedGpu,
             )
+            // Measure CPU rendering work strictly before eglSwapBuffers() blocking.
+            val swapStartNanos = clock.monotonicNanos()
+            val cpuWorkNanos = swapStartNanos - cpuStartNanos
             return when (val swap = eglCore.swapBuffers()) {
                 SwapResult.OK -> {
-                    onFramePresented(startNanos)
+                    val swapEndNanos = clock.monotonicNanos()
+                    val swapDurationNanos = swapEndNanos - swapStartNanos
+                    val totalFrameNanos = swapEndNanos - cpuStartNanos
+                    val isValidSustainedCandidate =
+                        advanceTime &&
+                            gateOpen &&
+                            renderState == RenderState.OK &&
+                            renderer.lastFrameRenderedScene &&
+                            !shouldSampleColors
+                    onFramePresented(
+                        endNanos = swapEndNanos,
+                        cpuWorkNanos = cpuWorkNanos,
+                        swapDurationNanos = swapDurationNanos,
+                        totalFrameNanos = totalFrameNanos,
+                        isVsyncFrame = advanceTime && gateOpen,
+                        isValidSustainedCandidate = isValidSustainedCandidate,
+                    )
                     true
                 }
-                else -> handleSwapFailure(swap)
+                else -> {
+                    if (advanceTime && gateOpen) {
+                        cpuStatsTracker.recordInvalidFrame()
+                        pacingTracker.onDiscontinuity()
+                    }
+                    handleSwapFailure(swap)
+                }
             }
         } catch (t: Throwable) {
+            if (advanceTime && gateOpen) {
+                cpuStatsTracker.recordInvalidFrame()
+                pacingTracker.onDiscontinuity()
+            }
             handleUnexpectedError("renderAndSwap", t)
             return false
         }
     }
 
-    private fun onFramePresented(startNanos: Long) {
-        val endNanos = clock.monotonicNanos()
-        val frameDurationMs = ((endNanos - startNanos) / 1_000_000.0).toFloat()
+    private fun onFramePresented(
+        endNanos: Long,
+        cpuWorkNanos: Long,
+        swapDurationNanos: Long,
+        totalFrameNanos: Long,
+        isVsyncFrame: Boolean,
+        isValidSustainedCandidate: Boolean,
+    ) {
+        val frameDurationMs = (totalFrameNanos / 1_000_000.0).toFloat()
         smoothedFrameMs = if (framesRendered == 0L) {
             frameDurationMs
         } else {
@@ -634,10 +700,32 @@ class RenderThread(
         }
         framesRendered++
 
+        if (isValidSustainedCandidate) {
+            val wasWarmupComplete = cpuStatsTracker.isWarmupComplete
+            val accepted = cpuStatsTracker.recordValidFrame(
+                cpuWorkNanos = cpuWorkNanos,
+                totalFrameNanos = totalFrameNanos,
+                frameTimestampNanos = endNanos,
+            )
+            if (accepted) {
+                pacingTracker.recordPresentedFrame(
+                    timestampNanos = endNanos,
+                    swapDurationNanos = swapDurationNanos,
+                    includeInSustainedWindow = wasWarmupComplete,
+                )
+            } else {
+                pacingTracker.onDiscontinuity()
+            }
+        } else if (isVsyncFrame) {
+            cpuStatsTracker.recordInvalidFrame()
+            pacingTracker.onDiscontinuity()
+        }
+
         if (!renderer.isSafeMode && watchdog.recordPresentedFrame(currentConfig.effectiveTier)) {
             renderer.enterSafeMode()
             renderState = RenderState.SAFE_MODE
             lastErrorMessage = "TOO_HEAVY"
+            resetPerformanceStats()
             publishStats()
         }
 
@@ -675,7 +763,9 @@ class RenderThread(
     private fun recoverFromContextLoss() {
         val withinBudget = recoveryTracker.recordRebuildAndShouldRetry()
         val pkgToRestore = loadedPackage
-        renderer.release()
+        cpuStatsTracker.reset()
+        pacingTracker.reset()
+        renderer.release(contextLost = true)
         eglCore.release()
         loadedPackage = null
         pendingOrLoadedPackage = null
@@ -778,6 +868,7 @@ class RenderThread(
     private fun updatePacingForTier(tier: TierProfile) {
         effectiveFps = TierProfile.effectiveFps(displayHz, tier.fpsCap)
         targetIntervalNanos = (1_000_000_000.0 / effectiveFps.toDouble()).toLong().coerceAtLeast(1L)
+        pacingTracker.setTargetFps(effectiveFps.toDouble())
     }
 
     private fun applySurfaceFrameRateHint(surface: Surface?, fps: Float) {
@@ -790,6 +881,11 @@ class RenderThread(
     }
 
     private fun publishStats() {
+        val cpuSnap = cpuStatsTracker.snapshot()
+        val pacingSnap = pacingTracker.snapshot(
+            isSustainedReady = cpuSnap.phase == MeasurementPhase.SUSTAINED_MEASUREMENT,
+        )
+        val gpuSnap = renderer.gpuTimingSnapshot()
         _stats.value = FrameStats(
             fps = measuredFps,
             frameMs = smoothedFrameMs,
@@ -799,6 +895,8 @@ class RenderThread(
             sceneWidth = renderer.sceneWidth,
             sceneHeight = renderer.sceneHeight,
             glRenderer = glCaps?.renderer.orEmpty(),
+            glVendor = glCaps?.vendor.orEmpty(),
+            glVersion = glCaps?.glVersion.orEmpty(),
             errorMessage = lastErrorMessage,
             contextGeneration = contextGeneration,
             programCompileCount = renderer.programCompileCount,
@@ -806,6 +904,9 @@ class RenderThread(
             glErrorCount = renderer.glErrorCount,
             appliedConfigRevision = appliedConfigRevision,
             activePackageId = loadedPackage?.id,
+            cpuStats = cpuSnap,
+            gpuStats = gpuSnap,
+            pacingStats = pacingSnap,
         )
     }
 

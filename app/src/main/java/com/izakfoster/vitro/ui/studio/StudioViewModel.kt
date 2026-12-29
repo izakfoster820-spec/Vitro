@@ -37,6 +37,7 @@ import com.izakfoster.vitro.signals.PowerGovernor
 import com.izakfoster.vitro.signals.PowerSnapshot
 import com.izakfoster.vitro.signals.PowerSource
 import com.izakfoster.vitro.signals.SpringPhysics
+import com.izakfoster.vitro.signals.ThermalStatus
 import com.izakfoster.vitro.signals.UniformInputs
 import com.izakfoster.vitro.wallpaper.VitroWallpaperService
 import kotlinx.coroutines.CoroutineDispatcher
@@ -175,6 +176,7 @@ data class StudioState(
     val gyroSensitivity: Float = 1.0f,
     val effectiveTier: TierProfile = TierProfile.BALANCED,
     val governorReason: String? = null,
+    val thermalStatus: ThermalStatus = ThermalStatus.UNAVAILABLE,
     val diagnosticsVisible: Boolean = false,
     val isWakeSimulating: Boolean = false,
     val isUnlockSimulating: Boolean = false,
@@ -326,16 +328,20 @@ class StudioViewModel(
                     autoBattery = current.autoBattery,
                     snapshot = snapshot,
                 )
-                if (decision.effectiveTier != current.effectiveTier ||
+                val tierChanged = decision.effectiveTier != current.effectiveTier ||
                     decision.reason != current.governorReason
-                ) {
+                val thermalChanged = snapshot.thermalStatus != current.thermalStatus
+                if (tierChanged || thermalChanged) {
                     _uiState.update { state ->
                         state.copy(
                             effectiveTier = decision.effectiveTier,
                             governorReason = decision.reason,
+                            thermalStatus = snapshot.thermalStatus,
                         )
                     }
-                    pushRenderConfig()
+                    if (tierChanged) {
+                        pushRenderConfig()
+                    }
                 }
             }
         }
@@ -384,10 +390,11 @@ class StudioViewModel(
                 overrides = loaded.preset?.uniformOverrides,
             )
             val initialPost = sanitizePostOverrides(loaded.manifest, loaded.preset?.post)
+            val initialPower = powerObserver.snapshot.value
             val decision = powerGovernor.evaluate(
                 userTier = loaded.userTier,
                 autoBattery = loaded.autoBattery,
-                snapshot = powerObserver.snapshot.value,
+                snapshot = initialPower,
             )
 
             _uiState.value = StudioState(
@@ -406,6 +413,7 @@ class StudioViewModel(
                 gyroSensitivity = loaded.gyroSensitivity,
                 effectiveTier = decision.effectiveTier,
                 governorReason = decision.reason,
+                thermalStatus = initialPower.thermalStatus,
             )
             pushRenderConfig()
         }
