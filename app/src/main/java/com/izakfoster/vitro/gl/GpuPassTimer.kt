@@ -17,6 +17,7 @@ enum class GpuPass {
 enum class GpuPassState(val label: String) {
     UNAVAILABLE("N/A"),
     NO_SAMPLES("Waiting"),
+    INSUFFICIENT_SAMPLES("Insufficient"),
     SKIPPED("Skipped (disabled)"),
     MEASURED("Measured"),
 }
@@ -31,18 +32,25 @@ data class GpuPassStats(
     val skippedRingFullCount: Long = 0L,
     val disjointInvalidatedCount: Long = 0L,
     val invalidResultCount: Long = 0L,
+    val warmupSkippedDisabledFrames: Long = 0L,
+    val warmupSkippedRingFullCount: Long = 0L,
+    val warmupDisjointInvalidatedCount: Long = 0L,
+    val warmupInvalidResultCount: Long = 0L,
 )
 
 /**
  * Snapshot of independent GPU pass timings and query-ring health counters.
  *
  * Individual pass durations are NEVER summed into a fabricated total GPU frame time.
+ * Sustained counters exclude warm-up frames; warm-up and context-lifetime counters are
+ * reported separately so warm-up churn never pollutes sustained diagnostics.
  */
 data class GpuTimingSnapshot(
     val extensionAdvertised: Boolean = false,
     val supported: Boolean = false,
     val counterBits: Int = 0,
     val unavailableReason: String? = "Not probed",
+    val minSustainedSamples: Int = GpuPassTimer.DEFAULT_MIN_SUSTAINED_SAMPLES,
     val scene: GpuPassStats = GpuPassStats(GpuPass.SCENE),
     val bloom: GpuPassStats = GpuPassStats(GpuPass.BLOOM),
     val composite: GpuPassStats = GpuPassStats(GpuPass.COMPOSITE),
@@ -50,6 +58,11 @@ data class GpuTimingSnapshot(
     val totalDisjointInvalidatedCount: Long = 0L,
     val totalSkippedRingFullCount: Long = 0L,
     val totalInvalidResultCount: Long = 0L,
+    val warmupDisjointEventsCount: Long = 0L,
+    val totalWarmupDisjointInvalidatedCount: Long = 0L,
+    val totalWarmupSkippedRingFullCount: Long = 0L,
+    val totalWarmupInvalidResultCount: Long = 0L,
+    val lifetimeDisjointEventsCount: Long = 0L,
 )
 
 sealed interface QueryAvailableResult {
@@ -81,6 +94,48 @@ interface GpuTimerBackend {
 }
 
 /**
+ * Low-level GLES call seam for unit-testing sticky GL error boundary isolation inside
+ * [Gles30GpuTimerBackend] on pure JVM without EGL.
+ */
+internal interface GlesTimerCalls {
+    fun glGenQueries(n: Int, ids: IntArray, offset: Int)
+    fun glDeleteQueries(n: Int, ids: IntArray, offset: Int)
+    fun glBeginQuery(target: Int, id: Int)
+    fun glEndQuery(target: Int)
+    fun glGetQueryObjectuiv(id: Int, pname: Int, params: IntArray, offset: Int)
+    fun glGetIntegerv(pname: Int, params: IntArray, offset: Int)
+    fun glGetError(): Int
+}
+
+private object AndroidGles30TimerCalls : GlesTimerCalls {
+    override fun glGenQueries(n: Int, ids: IntArray, offset: Int) {
+        GLES30.glGenQueries(n, ids, offset)
+    }
+
+    override fun glDeleteQueries(n: Int, ids: IntArray, offset: Int) {
+        GLES30.glDeleteQueries(n, ids, offset)
+    }
+
+    override fun glBeginQuery(target: Int, id: Int) {
+        GLES30.glBeginQuery(target, id)
+    }
+
+    override fun glEndQuery(target: Int) {
+        GLES30.glEndQuery(target)
+    }
+
+    override fun glGetQueryObjectuiv(id: Int, pname: Int, params: IntArray, offset: Int) {
+        GLES30.glGetQueryObjectuiv(id, pname, params, offset)
+    }
+
+    override fun glGetIntegerv(pname: Int, params: IntArray, offset: Int) {
+        GLES30.glGetIntegerv(pname, params, offset)
+    }
+
+    override fun glGetError(): Int = GLES30.glGetError()
+}
+
+/**
  * Production Android OpenGL ES 3.0 backend for `GL_EXT_disjoint_timer_query`.
  *
  * Android's Java `android.opengl.GLES30` wrapper exposes `glGenQueries`, `glDeleteQueries`,
@@ -88,22 +143,35 @@ interface GpuTimerBackend {
  * `glGetQueryObjectui64vEXT`). A 32-bit unsigned nanosecond value spans 0..4,294,967,295 ns
  * (~4.295 s); saturated `0xFFFFFFFF` results are flagged and excluded from percentiles.
  *
+ * Error ownership boundary: before EVERY timer GL call, any pending sticky context error is
+ * flushed and forwarded to [onUpstreamGlError] so rendering errors are preserved for the
+ * renderer's error tracking and are NEVER misattributed to timer-query calls. Only an error
+ * raised immediately after a verified-clean timer GL call is attributed to the timer.
+ *
  * All methods must be called exclusively on the GL render thread with a current context.
  */
-class Gles30GpuTimerBackend : GpuTimerBackend {
+class Gles30GpuTimerBackend internal constructor(
+    private val onUpstreamGlError: (errorCode: Int, boundary: String) -> Unit,
+    private val gl: GlesTimerCalls,
+) : GpuTimerBackend {
+
+    constructor(
+        onUpstreamGlError: (errorCode: Int, boundary: String) -> Unit = { _, _ -> },
+    ) : this(onUpstreamGlError, AndroidGles30TimerCalls)
+
     private val singleBuf = IntArray(1)
 
     override fun genQueries(count: Int): IntArray {
         if (count <= 0) return IntArray(0)
-        drainErrors()
+        flushUpstreamErrors("genQueries")
         val ids = IntArray(count)
-        GLES30.glGenQueries(count, ids, 0)
-        val err = GLES30.glGetError()
-        if (err != GLES30.GL_NO_ERROR || ids.any { it == 0 }) {
+        gl.glGenQueries(count, ids, 0)
+        val err = readOwnGlError()
+        if (err != GL_NO_ERROR || ids.any { it == 0 }) {
             val nonZero = ids.filter { it != 0 }.toIntArray()
             if (nonZero.isNotEmpty()) {
-                GLES30.glDeleteQueries(nonZero.size, nonZero, 0)
-                drainErrors()
+                gl.glDeleteQueries(nonZero.size, nonZero, 0)
+                drainOwnErrors()
             }
             return IntArray(0)
         }
@@ -113,35 +181,40 @@ class Gles30GpuTimerBackend : GpuTimerBackend {
     override fun deleteQueries(ids: IntArray) {
         val nonZero = ids.filter { it != 0 }.toIntArray()
         if (nonZero.isEmpty()) return
-        GLES30.glDeleteQueries(nonZero.size, nonZero, 0)
-        drainErrors()
+        flushUpstreamErrors("deleteQueries")
+        gl.glDeleteQueries(nonZero.size, nonZero, 0)
+        drainOwnErrors()
     }
 
     override fun beginTimeElapsedQuery(queryId: Int): Int {
-        GLES30.glBeginQuery(GlCaps.GL_TIME_ELAPSED_EXT, queryId)
-        return GLES30.glGetError()
+        flushUpstreamErrors("beginTimeElapsedQuery")
+        gl.glBeginQuery(GlCaps.GL_TIME_ELAPSED_EXT, queryId)
+        return readOwnGlError()
     }
 
     override fun endTimeElapsedQuery(): Int {
-        GLES30.glEndQuery(GlCaps.GL_TIME_ELAPSED_EXT)
-        return GLES30.glGetError()
+        flushUpstreamErrors("endTimeElapsedQuery")
+        gl.glEndQuery(GlCaps.GL_TIME_ELAPSED_EXT)
+        return readOwnGlError()
     }
 
     override fun isQueryResultAvailable(queryId: Int): QueryAvailableResult {
+        flushUpstreamErrors("isQueryResultAvailable")
         singleBuf[0] = 0
-        GLES30.glGetQueryObjectuiv(queryId, GLES30.GL_QUERY_RESULT_AVAILABLE, singleBuf, 0)
-        val err = GLES30.glGetError()
-        if (err != GLES30.GL_NO_ERROR) {
+        gl.glGetQueryObjectuiv(queryId, GL_QUERY_RESULT_AVAILABLE, singleBuf, 0)
+        val err = readOwnGlError()
+        if (err != GL_NO_ERROR) {
             return QueryAvailableResult.GlError(err)
         }
         return QueryAvailableResult.Ok(singleBuf[0] != 0)
     }
 
     override fun getQueryResultNanos(queryId: Int): QueryDurationResult {
+        flushUpstreamErrors("getQueryResultNanos")
         singleBuf[0] = 0
-        GLES30.glGetQueryObjectuiv(queryId, GLES30.GL_QUERY_RESULT, singleBuf, 0)
-        val err = GLES30.glGetError()
-        if (err != GLES30.GL_NO_ERROR) {
+        gl.glGetQueryObjectuiv(queryId, GL_QUERY_RESULT, singleBuf, 0)
+        val err = readOwnGlError()
+        if (err != GL_NO_ERROR) {
             return QueryDurationResult.GlError(err)
         }
         val unsignedNanos = singleBuf[0].toLong() and UNSIGNED_INT_MASK
@@ -150,23 +223,47 @@ class Gles30GpuTimerBackend : GpuTimerBackend {
     }
 
     override fun checkAndClearDisjoint(): DisjointResult {
+        flushUpstreamErrors("checkAndClearDisjoint")
         singleBuf[0] = 0
-        GLES30.glGetIntegerv(GlCaps.GL_GPU_DISJOINT_EXT, singleBuf, 0)
-        val err = GLES30.glGetError()
-        if (err != GLES30.GL_NO_ERROR) {
+        gl.glGetIntegerv(GlCaps.GL_GPU_DISJOINT_EXT, singleBuf, 0)
+        val err = readOwnGlError()
+        if (err != GL_NO_ERROR) {
             return DisjointResult.GlError(err)
         }
         return DisjointResult.Ok(singleBuf[0] != 0)
     }
 
-    private fun drainErrors() {
-        while (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
-            // drain
+    private fun flushUpstreamErrors(boundary: String) {
+        var err = gl.glGetError()
+        var guard = 0
+        while (err != GL_NO_ERROR && guard < MAX_ERROR_DRAIN_ITERATIONS) {
+            onUpstreamGlError(err, boundary)
+            err = gl.glGetError()
+            guard++
+        }
+    }
+
+    private fun readOwnGlError(): Int {
+        val first = gl.glGetError()
+        if (first != GL_NO_ERROR) {
+            drainOwnErrors()
+        }
+        return first
+    }
+
+    private fun drainOwnErrors() {
+        var guard = 0
+        while (gl.glGetError() != GL_NO_ERROR && guard < MAX_ERROR_DRAIN_ITERATIONS) {
+            guard++
         }
     }
 
     companion object {
+        private const val GL_NO_ERROR: Int = 0
+        private const val GL_QUERY_RESULT: Int = 0x8866
+        private const val GL_QUERY_RESULT_AVAILABLE: Int = 0x8867
         private const val UNSIGNED_INT_MASK: Long = 0xFFFF_FFFFL
+        private const val MAX_ERROR_DRAIN_ITERATIONS: Int = 16
     }
 }
 
@@ -175,16 +272,21 @@ class Gles30GpuTimerBackend : GpuTimerBackend {
  *
  * Manages [slotsPerPass] (default 4) in-flight query slots independently for each [GpuPass]
  * (`SCENE`, `BLOOM`, `COMPOSITE`). Never blocks waiting for an unfinished query, never reuses
- * an unfinished slot, and invalidates all affected in-flight queries on GPU disjoint events.
+ * an unfinished slot, invalidates all affected in-flight queries on GPU disjoint events, and
+ * enforces [minSustainedSamples] (default 20) before reporting sustained percentiles.
  */
 class GpuPassTimer(
     private val backend: GpuTimerBackend = Gles30GpuTimerBackend(),
     val slotsPerPass: Int = DEFAULT_SLOTS_PER_PASS,
     val windowCapacity: Int = RollingPercentileWindow.DEFAULT_WINDOW_SIZE,
+    val minSustainedSamples: Int = DEFAULT_MIN_SUSTAINED_SAMPLES,
 ) {
     init {
         require(slotsPerPass > 0) { "slotsPerPass must be > 0" }
         require(windowCapacity > 0) { "windowCapacity must be > 0" }
+        require(minSustainedSamples in 1..windowCapacity) {
+            "minSustainedSamples must be in 1..$windowCapacity, got $minSustainedSamples"
+        }
     }
 
     private enum class SlotState {
@@ -206,6 +308,7 @@ class GpuPassTimer(
         windowCapacity: Int,
     ) {
         val slots: Array<QuerySlot> = Array(slotsPerPass) { QuerySlot() }
+        val availableThisPoll: BooleanArray = BooleanArray(slotsPerPass)
         val window: RollingPercentileWindow = RollingPercentileWindow(windowCapacity)
         var nextSlotCursor: Int = 0
         var lastFrameSkippedDisabled: Boolean = false
@@ -213,6 +316,10 @@ class GpuPassTimer(
         var skippedRingFullCount: Long = 0L
         var disjointInvalidatedCount: Long = 0L
         var invalidResultCount: Long = 0L
+        var warmupSkippedDisabledFrames: Long = 0L
+        var warmupSkippedRingFullCount: Long = 0L
+        var warmupDisjointInvalidatedCount: Long = 0L
+        var warmupInvalidResultCount: Long = 0L
 
         fun resetStatsKeepingInFlight() {
             window.clear()
@@ -221,6 +328,10 @@ class GpuPassTimer(
             skippedRingFullCount = 0L
             disjointInvalidatedCount = 0L
             invalidResultCount = 0L
+            warmupSkippedDisabledFrames = 0L
+            warmupSkippedRingFullCount = 0L
+            warmupDisjointInvalidatedCount = 0L
+            warmupInvalidResultCount = 0L
             for (slot in slots) {
                 if (slot.state != SlotState.IDLE) {
                     slot.recordInStats = false
@@ -236,7 +347,13 @@ class GpuPassTimer(
             skippedRingFullCount = 0L
             disjointInvalidatedCount = 0L
             invalidResultCount = 0L
-            for (slot in slots) {
+            warmupSkippedDisabledFrames = 0L
+            warmupSkippedRingFullCount = 0L
+            warmupDisjointInvalidatedCount = 0L
+            warmupInvalidResultCount = 0L
+            for (i in slots.indices) {
+                availableThisPoll[i] = false
+                val slot = slots[i]
                 slot.queryId = 0
                 slot.state = SlotState.IDLE
                 slot.invalidatedByDisjoint = false
@@ -259,6 +376,8 @@ class GpuPassTimer(
     private var activePass: GpuPass? = null
     private var activeSlot: QuerySlot? = null
     private var disjointEventsCount: Long = 0L
+    private var warmupDisjointEventsCount: Long = 0L
+    private var lifetimeDisjointEventsCount: Long = 0L
 
     val isEnabled: Boolean
         get() = enabled
@@ -317,15 +436,17 @@ class GpuPassTimer(
      *
      * Must be called on the GL render thread once per frame before opening new pass queries.
      * Never calls [GpuTimerBackend.getQueryResultNanos] unless [GpuTimerBackend.isQueryResultAvailable]
-     * returned `true`.
+     * returned `true`. Performs a single `GL_GPU_DISJOINT_EXT` check per polling cycle AFTER
+     * checking slot availability and BEFORE reading any query results.
      */
-    fun pollCompletedQueries() {
+    fun pollCompletedQueries(isSustainedPhase: Boolean = true) {
         if (!enabled) return
 
-        if (!checkDisjointAndMarkInFlight()) return
-
+        // Phase 1: non-blocking availability probe for all IN_FLIGHT slots.
         for (ring in passRings) {
-            for (slot in ring.slots) {
+            for (i in ring.slots.indices) {
+                ring.availableThisPoll[i] = false
+                val slot = ring.slots[i]
                 if (slot.state != SlotState.IN_FLIGHT) continue
 
                 when (val avail = backend.isQueryResultAvailable(slot.queryId)) {
@@ -334,19 +455,32 @@ class GpuPassTimer(
                         return
                     }
                     is QueryAvailableResult.Ok -> {
-                        if (!avail.available) {
-                            // Still running on GPU; leave IN_FLIGHT and never block or reuse.
-                            continue
+                        if (avail.available) {
+                            ring.availableThisPoll[i] = true
                         }
                     }
                 }
+            }
+        }
 
-                // Re-check disjoint AFTER confirming the query completed on the GPU to close any
-                // window between start-of-poll and GPU query retirement.
-                if (!checkDisjointAndMarkInFlight()) return
+        // Phase 2: single GL_GPU_DISJOINT_EXT check per poll cycle after confirming availability
+        // and before retrieving any completed query results.
+        if (!checkDisjointAndMarkInFlight(isSustainedPhase)) return
+
+        // Phase 3: retire completed queries, discarding any marked disjoint or saturated.
+        for (ring in passRings) {
+            for (i in ring.slots.indices) {
+                if (!ring.availableThisPoll[i]) continue
+                ring.availableThisPoll[i] = false
+                val slot = ring.slots[i]
+                if (slot.state != SlotState.IN_FLIGHT) continue
 
                 if (slot.invalidatedByDisjoint) {
-                    ring.disjointInvalidatedCount++
+                    if (slot.recordInStats) {
+                        ring.disjointInvalidatedCount++
+                    } else {
+                        ring.warmupDisjointInvalidatedCount++
+                    }
                     slot.state = SlotState.IDLE
                     slot.invalidatedByDisjoint = false
                     continue
@@ -362,7 +496,11 @@ class GpuPassTimer(
                         slot.state = SlotState.IDLE
                         slot.invalidatedByDisjoint = false
                         if (result.saturated || result.durationNanos < 0L) {
-                            ring.invalidResultCount++
+                            if (shouldRecord) {
+                                ring.invalidResultCount++
+                            } else {
+                                ring.warmupInvalidResultCount++
+                            }
                         } else if (shouldRecord) {
                             val durationMs = result.durationNanos / NANOS_PER_MS
                             if (!ring.window.add(durationMs)) {
@@ -389,13 +527,13 @@ class GpuPassTimer(
         ring.lastFrameSkippedDisabled = false
 
         if (activePass != null || activeSlot != null) {
-            ring.skippedRingFullCount++
+            if (recordInStats) ring.skippedRingFullCount++ else ring.warmupSkippedRingFullCount++
             return false
         }
 
         val slot = acquireIdleSlot(ring)
         if (slot == null) {
-            ring.skippedRingFullCount++
+            if (recordInStats) ring.skippedRingFullCount++ else ring.warmupSkippedRingFullCount++
             return false
         }
 
@@ -435,21 +573,29 @@ class GpuPassTimer(
 
     /**
      * Records that [pass] was intentionally skipped because the feature is disabled (e.g. Bloom off).
-     * Never inserts a synthetic `0.0 ms` sample into the pass's GPU percentile window.
+     * Clears any prior measured samples for [pass] so stale percentiles are never exported alongside
+     * [GpuPassState.SKIPPED], and never inserts a synthetic `0.0 ms` sample.
      */
-    fun recordPassSkipped(pass: GpuPass) {
+    fun recordPassSkipped(pass: GpuPass, recordInStats: Boolean = true) {
         val ring = ringFor(pass)
         ring.lastFrameSkippedDisabled = true
-        ring.skippedDisabledFrames++
+        ring.window.clear()
+        if (recordInStats) {
+            ring.skippedDisabledFrames++
+        } else {
+            ring.warmupSkippedDisabledFrames++
+        }
     }
 
     /**
      * Resets accumulated percentile statistics (e.g., on tier change, package switch, or gate reopen)
-     * while preserving allocated GL query handles. Any in-flight queries from the previous session
-     * are tagged `recordInStats = false` so they still retire cleanly without polluting the new session.
+     * while preserving allocated GL query handles and [lifetimeDisjointEventsCount]. Any in-flight
+     * queries from the previous session are tagged `recordInStats = false` so they still retire
+     * cleanly without polluting the new session.
      */
     fun resetStats() {
         disjointEventsCount = 0L
+        warmupDisjointEventsCount = 0L
         for (ring in passRings) {
             ring.resetStatsKeepingInFlight()
         }
@@ -465,6 +611,8 @@ class GpuPassTimer(
         enabled = false
         unavailableReason = "EGL context lost"
         disjointEventsCount = 0L
+        warmupDisjointEventsCount = 0L
+        lifetimeDisjointEventsCount = 0L
         for (ring in passRings) {
             ring.clearAll()
         }
@@ -487,6 +635,8 @@ class GpuPassTimer(
 
         enabled = false
         disjointEventsCount = 0L
+        warmupDisjointEventsCount = 0L
+        lifetimeDisjointEventsCount = 0L
         for (ring in passRings) {
             ring.clearAll()
         }
@@ -502,6 +652,7 @@ class GpuPassTimer(
             supported = enabled,
             counterBits = counterBits,
             unavailableReason = if (enabled) null else unavailableReason,
+            minSustainedSamples = minSustainedSamples,
             scene = sceneStats,
             bloom = bloomStats,
             composite = compositeStats,
@@ -518,6 +669,20 @@ class GpuPassTimer(
                 sceneStats.invalidResultCount +
                     bloomStats.invalidResultCount +
                     compositeStats.invalidResultCount,
+            warmupDisjointEventsCount = warmupDisjointEventsCount,
+            totalWarmupDisjointInvalidatedCount =
+                sceneStats.warmupDisjointInvalidatedCount +
+                    bloomStats.warmupDisjointInvalidatedCount +
+                    compositeStats.warmupDisjointInvalidatedCount,
+            totalWarmupSkippedRingFullCount =
+                sceneStats.warmupSkippedRingFullCount +
+                    bloomStats.warmupSkippedRingFullCount +
+                    compositeStats.warmupSkippedRingFullCount,
+            totalWarmupInvalidResultCount =
+                sceneStats.warmupInvalidResultCount +
+                    bloomStats.warmupInvalidResultCount +
+                    compositeStats.warmupInvalidResultCount,
+            lifetimeDisjointEventsCount = lifetimeDisjointEventsCount,
         )
     }
 
@@ -530,23 +695,30 @@ class GpuPassTimer(
                 skippedRingFullCount = ring.skippedRingFullCount,
                 disjointInvalidatedCount = ring.disjointInvalidatedCount,
                 invalidResultCount = ring.invalidResultCount,
+                warmupSkippedDisabledFrames = ring.warmupSkippedDisabledFrames,
+                warmupSkippedRingFullCount = ring.warmupSkippedRingFullCount,
+                warmupDisjointInvalidatedCount = ring.warmupDisjointInvalidatedCount,
+                warmupInvalidResultCount = ring.warmupInvalidResultCount,
             )
         }
-        val sampleCount = ring.window.count
         if (ring.lastFrameSkippedDisabled) {
-            val percentiles = if (sampleCount > 0) ring.window.snapshotPercentiles() else null
             return GpuPassStats(
                 pass = ring.pass,
                 state = GpuPassState.SKIPPED,
-                p50Ms = percentiles?.p50,
-                p95Ms = percentiles?.p95,
-                sampleCount = sampleCount,
+                p50Ms = null,
+                p95Ms = null,
+                sampleCount = 0,
                 skippedDisabledFrames = ring.skippedDisabledFrames,
                 skippedRingFullCount = ring.skippedRingFullCount,
                 disjointInvalidatedCount = ring.disjointInvalidatedCount,
                 invalidResultCount = ring.invalidResultCount,
+                warmupSkippedDisabledFrames = ring.warmupSkippedDisabledFrames,
+                warmupSkippedRingFullCount = ring.warmupSkippedRingFullCount,
+                warmupDisjointInvalidatedCount = ring.warmupDisjointInvalidatedCount,
+                warmupInvalidResultCount = ring.warmupInvalidResultCount,
             )
         }
+        val sampleCount = ring.window.count
         if (sampleCount == 0) {
             return GpuPassStats(
                 pass = ring.pass,
@@ -555,6 +727,27 @@ class GpuPassTimer(
                 skippedRingFullCount = ring.skippedRingFullCount,
                 disjointInvalidatedCount = ring.disjointInvalidatedCount,
                 invalidResultCount = ring.invalidResultCount,
+                warmupSkippedDisabledFrames = ring.warmupSkippedDisabledFrames,
+                warmupSkippedRingFullCount = ring.warmupSkippedRingFullCount,
+                warmupDisjointInvalidatedCount = ring.warmupDisjointInvalidatedCount,
+                warmupInvalidResultCount = ring.warmupInvalidResultCount,
+            )
+        }
+        if (sampleCount < minSustainedSamples) {
+            return GpuPassStats(
+                pass = ring.pass,
+                state = GpuPassState.INSUFFICIENT_SAMPLES,
+                p50Ms = null,
+                p95Ms = null,
+                sampleCount = sampleCount,
+                skippedDisabledFrames = ring.skippedDisabledFrames,
+                skippedRingFullCount = ring.skippedRingFullCount,
+                disjointInvalidatedCount = ring.disjointInvalidatedCount,
+                invalidResultCount = ring.invalidResultCount,
+                warmupSkippedDisabledFrames = ring.warmupSkippedDisabledFrames,
+                warmupSkippedRingFullCount = ring.warmupSkippedRingFullCount,
+                warmupDisjointInvalidatedCount = ring.warmupDisjointInvalidatedCount,
+                warmupInvalidResultCount = ring.warmupInvalidResultCount,
             )
         }
         val percentiles = ring.window.snapshotPercentiles()
@@ -568,10 +761,14 @@ class GpuPassTimer(
             skippedRingFullCount = ring.skippedRingFullCount,
             disjointInvalidatedCount = ring.disjointInvalidatedCount,
             invalidResultCount = ring.invalidResultCount,
+            warmupSkippedDisabledFrames = ring.warmupSkippedDisabledFrames,
+            warmupSkippedRingFullCount = ring.warmupSkippedRingFullCount,
+            warmupDisjointInvalidatedCount = ring.warmupDisjointInvalidatedCount,
+            warmupInvalidResultCount = ring.warmupInvalidResultCount,
         )
     }
 
-    private fun checkDisjointAndMarkInFlight(): Boolean {
+    private fun checkDisjointAndMarkInFlight(isSustainedPhase: Boolean): Boolean {
         return when (val check = backend.checkAndClearDisjoint()) {
             is DisjointResult.GlError -> {
                 disableWithGlError("glGetIntegerv(GL_GPU_DISJOINT_EXT)", check.errorCode)
@@ -579,7 +776,12 @@ class GpuPassTimer(
             }
             is DisjointResult.Ok -> {
                 if (check.disjoint) {
-                    disjointEventsCount++
+                    lifetimeDisjointEventsCount++
+                    if (isSustainedPhase) {
+                        disjointEventsCount++
+                    } else {
+                        warmupDisjointEventsCount++
+                    }
                     markAllInFlightDisjoint()
                 }
                 true
@@ -632,6 +834,7 @@ class GpuPassTimer(
 
     companion object {
         const val DEFAULT_SLOTS_PER_PASS: Int = 4
+        const val DEFAULT_MIN_SUSTAINED_SAMPLES: Int = CpuFrameStatsTracker.DEFAULT_MIN_SUSTAINED_SAMPLES
         private const val GL_NO_ERROR: Int = 0
         private const val NANOS_PER_MS: Double = 1_000_000.0
     }

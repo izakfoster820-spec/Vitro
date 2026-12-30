@@ -790,6 +790,7 @@ class StudioViewModel(
                 paramValues = resolved.params,
                 postOverride = resolved.post,
                 effectiveTier = current.effectiveTier,
+                governorReason = current.governorReason,
                 configRevision = configRevision,
             ),
         )
@@ -944,14 +945,23 @@ class StudioViewModel(
             isVitroActiveWallpaper: () -> Boolean = { defaultIsVitroActiveWallpaper(context) },
         ): ViewModelProvider.Factory {
             val appContext = context.applicationContext ?: context
+            val initialDisplayId = runCatching {
+                context.display.displayId
+            }.getOrDefault(Display.DEFAULT_DISPLAY)
             return object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    val renderThread = RenderThread(name = "VitroStudioRender")
+                    val displayManager = appContext.getSystemService(DisplayManager::class.java)
+                    val renderThread = RenderThread(
+                        name = "VitroStudioRender",
+                        displayRefreshRateSource = com.izakfoster.vitro.gl.AndroidDisplayRefreshRateSource(
+                            displayManager = displayManager,
+                            displayIdProvider = { initialDisplayId },
+                        ),
+                    )
                     val motionFilter = MotionFilter()
                     val motionSource = MotionSource(context = appContext, filter = motionFilter)
                     val powerSource = PowerSource(context = appContext)
-                    val displayManager = appContext.getSystemService(DisplayManager::class.java)
                     return StudioViewModel(
                         packageId = packageId,
                         initialPresetId = presetId,
@@ -966,7 +976,9 @@ class StudioViewModel(
                         isVitroActiveWallpaper = isVitroActiveWallpaper,
                         displayRotationProvider = {
                             val rotation = runCatching {
-                                displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
+                                displayManager?.getDisplay(initialDisplayId)?.rotation
+                                    ?: displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+                                    ?: 0
                             }.getOrDefault(0)
                             DisplayRotation.fromSurfaceRotation(rotation)
                         },

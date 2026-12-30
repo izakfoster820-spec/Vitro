@@ -293,6 +293,8 @@ data class FramePacingSnapshot(
     val proxyIntervalP95Ms: Double? = null,
     val swapDurationP50Ms: Double? = null,
     val swapDurationP95Ms: Double? = null,
+    val displayRefreshRateHz: Double = FramePacingTracker.DEFAULT_DISPLAY_HZ,
+    val displayRefreshRateFallback: Boolean = true,
     val targetFps: Double = 60.0,
     val targetIntervalMs: Double = 1000.0 / 60.0,
     val intervalSampleCount: Int = 0,
@@ -327,13 +329,36 @@ class FramePacingTracker(
     private val swapDurationWindow = RollingPercentileWindow(windowCapacity)
 
     private var lastFrameTimestampNanos: Long? = null
+    private var displayRefreshRateHz: Double = DEFAULT_DISPLAY_HZ
+    private var displayRefreshRateFallback: Boolean = true
     private var targetFps: Double = DEFAULT_TARGET_FPS
     private var invalidTimestampCount: Long = 0L
 
-    fun setTargetFps(fps: Double) {
-        if (fps.isFinite() && fps > 0.0) {
-            targetFps = fps
+    fun setDisplayRefreshRate(hz: Double, isFallback: Boolean) {
+        if (hz.isFinite() && hz > 0.0) {
+            displayRefreshRateHz = hz
+            displayRefreshRateFallback = isFallback
         }
+    }
+
+    /**
+     * Updates the effective target FPS. When the target changes meaningfully, clears historical
+     * pacing/swap windows and breaks timestamp anchor continuity so old intervals are never
+     * retroactively scored against the new target or converted into a transition delay spike.
+     *
+     * @return `true` if the target changed and historical windows were reset.
+     */
+    fun setTargetFps(fps: Double): Boolean {
+        if (!fps.isFinite() || fps <= 0.0) return false
+        if (kotlin.math.abs(fps - targetFps) > TARGET_FPS_EPSILON) {
+            targetFps = fps
+            intervalWindow.clear()
+            swapDurationWindow.clear()
+            lastFrameTimestampNanos = null
+            return true
+        }
+        targetFps = fps
+        return false
     }
 
     /**
@@ -434,6 +459,8 @@ class FramePacingTracker(
             proxyIntervalP95Ms = intervalPercentiles.p95,
             swapDurationP50Ms = swapPercentiles.p50,
             swapDurationP95Ms = swapPercentiles.p95,
+            displayRefreshRateHz = displayRefreshRateHz,
+            displayRefreshRateFallback = displayRefreshRateFallback,
             targetFps = targetFps,
             targetIntervalMs = expectedIntervalMs,
             intervalSampleCount = intervalCount,
@@ -446,10 +473,12 @@ class FramePacingTracker(
     }
 
     companion object {
+        const val DEFAULT_DISPLAY_HZ: Double = 60.0
         const val DEFAULT_TARGET_FPS: Double = 60.0
         const val DEFAULT_DELAYED_THRESHOLD_MULTIPLIER: Double = 1.5
         const val DEFAULT_PROXY_LIMITATION_NOTE: String =
             "Render-loop/swap completion proxy; Android Java EGL14 does not expose EGL_ANDROID_get_frame_timestamps."
+        private const val TARGET_FPS_EPSILON: Double = 1e-3
         private const val NANOS_PER_MS: Double = 1_000_000.0
 
         fun targetIntervalMs(targetFps: Double): Double {
@@ -458,3 +487,177 @@ class FramePacingTracker(
         }
     }
 }
+
+/**
+ * Pure-JVM session coordinator for physical display refresh rate, tier divisor pacing, and
+ * measurement-context reset boundaries.
+ *
+ * Physical display refresh rate is updated strictly from platform display metadata (or the
+ * documented 60 Hz fallback when unavailable) and is NEVER derived from Choreographer callback
+ * deltas, ensuring missed vsyncs under GPU/CPU overload cannot silently lower the target FPS.
+ */
+internal class RenderInstrumentationSession(
+    val cpuTracker: CpuFrameStatsTracker = CpuFrameStatsTracker(),
+    val pacingTracker: FramePacingTracker = FramePacingTracker(),
+    private val onResetGpuStats: () -> Unit = {},
+) {
+    var physicalDisplayHz: Float = FALLBACK_DISPLAY_HZ
+        private set
+
+    var isDisplayHzFallback: Boolean = true
+        private set
+
+    var vsyncPeriodNanos: Long = nanosForRate(FALLBACK_DISPLAY_HZ)
+        private set
+
+    var fpsCap: Int = TierProfile.BALANCED.fpsCap
+        private set
+
+    var effectiveTargetFps: Float = TierProfile.effectiveFps(FALLBACK_DISPLAY_HZ, fpsCap)
+        private set
+
+    var targetIntervalNanos: Long = nanosForRate(effectiveTargetFps)
+        private set
+
+    private var lastPresentNanos: Long = 0L
+    private var attachedSurfaceToken: Int = 0
+    private var surfaceWidth: Int = 0
+    private var surfaceHeight: Int = 0
+    private var activeBloomEnabled: Boolean? = null
+
+    init {
+        pacingTracker.setDisplayRefreshRate(physicalDisplayHz.toDouble(), isDisplayHzFallback)
+        pacingTracker.setTargetFps(effectiveTargetFps.toDouble())
+    }
+
+    /**
+     * Applies a physical display refresh rate reported by Android's `Display`/`DisplayManager`.
+     * Null or out-of-range values fall back to [FALLBACK_DISPLAY_HZ] with [isDisplayHzFallback]
+     * set to `true`.
+     *
+     * @return `true` if physical display Hz, fallback status, or effective target FPS changed.
+     */
+    fun updatePhysicalDisplayHz(reportedHz: Float?): Boolean {
+        val valid = reportedHz != null &&
+            reportedHz.isFinite() &&
+            reportedHz in MIN_VALID_DISPLAY_HZ..MAX_VALID_DISPLAY_HZ
+        val nextHz = if (valid) reportedHz else FALLBACK_DISPLAY_HZ
+        val nextFallback = !valid
+
+        val hzChanged = kotlin.math.abs(nextHz - physicalDisplayHz) > DISPLAY_HZ_EPSILON ||
+            nextFallback != isDisplayHzFallback
+        physicalDisplayHz = nextHz
+        isDisplayHzFallback = nextFallback
+        vsyncPeriodNanos = nanosForRate(nextHz)
+        pacingTracker.setDisplayRefreshRate(nextHz.toDouble(), nextFallback)
+
+        val nextTarget = TierProfile.effectiveFps(physicalDisplayHz, fpsCap)
+        targetIntervalNanos = nanosForRate(nextTarget)
+        val targetChanged = pacingTracker.setTargetFps(nextTarget.toDouble())
+        effectiveTargetFps = nextTarget
+        if (targetChanged) {
+            cpuTracker.reset()
+            onResetGpuStats()
+            lastPresentNanos = 0L
+        }
+        return hzChanged || targetChanged
+    }
+
+    fun setFpsCap(cap: Int): Boolean {
+        val safeCap = cap.coerceAtLeast(1)
+        if (safeCap == fpsCap) return false
+        fpsCap = safeCap
+        effectiveTargetFps = TierProfile.effectiveFps(physicalDisplayHz, fpsCap)
+        targetIntervalNanos = nanosForRate(effectiveTargetFps)
+        resetStats()
+        return true
+    }
+
+    fun setTier(tier: TierProfile): Boolean = setFpsCap(tier.fpsCap)
+
+    /**
+     * Pure divisor cadence check against the physical vsync period and target interval.
+     * Deliberately read-only with respect to [physicalDisplayHz] and [effectiveTargetFps].
+     */
+    fun shouldDrawOnVsync(frameTimeNanos: Long): Boolean {
+        return lastPresentNanos == 0L ||
+            (frameTimeNanos - lastPresentNanos) >= (targetIntervalNanos - vsyncPeriodNanos / 2L)
+    }
+
+    fun markVsyncPresented(frameTimeNanos: Long) {
+        lastPresentNanos = frameTimeNanos
+    }
+
+    fun resetPresentCadence() {
+        lastPresentNanos = 0L
+    }
+
+    fun onSurfaceAttached(surfaceIdentity: Int, width: Int, height: Int) {
+        val contextChanged = surfaceIdentity != attachedSurfaceToken ||
+            width != surfaceWidth ||
+            height != surfaceHeight
+        attachedSurfaceToken = surfaceIdentity
+        surfaceWidth = width
+        surfaceHeight = height
+        lastPresentNanos = 0L
+        if (contextChanged) {
+            resetStats()
+        }
+    }
+
+    fun onSurfaceResized(width: Int, height: Int): Boolean {
+        if (width == surfaceWidth && height == surfaceHeight) return false
+        surfaceWidth = width
+        surfaceHeight = height
+        resetStats()
+        return true
+    }
+
+    fun onSurfaceDetached() {
+        attachedSurfaceToken = 0
+        lastPresentNanos = 0L
+        pacingTracker.onDiscontinuity()
+    }
+
+    fun onBloomStateApplied(bloomActive: Boolean): Boolean {
+        val prev = activeBloomEnabled
+        activeBloomEnabled = bloomActive
+        if (prev != null && prev != bloomActive) {
+            resetStats()
+            return true
+        }
+        return false
+    }
+
+    fun onPackageActivated(bloomActive: Boolean) {
+        activeBloomEnabled = bloomActive
+        resetStats()
+    }
+
+    fun onInvalidatingStateTransition() {
+        activeBloomEnabled = null
+        lastPresentNanos = 0L
+        resetStats()
+    }
+
+    fun resetStats() {
+        cpuTracker.reset()
+        pacingTracker.reset()
+        pacingTracker.setDisplayRefreshRate(physicalDisplayHz.toDouble(), isDisplayHzFallback)
+        pacingTracker.setTargetFps(effectiveTargetFps.toDouble())
+        onResetGpuStats()
+    }
+
+    companion object {
+        const val FALLBACK_DISPLAY_HZ: Float = 60.0f
+        const val MIN_VALID_DISPLAY_HZ: Float = 10.0f
+        const val MAX_VALID_DISPLAY_HZ: Float = 1_000.0f
+        private const val DISPLAY_HZ_EPSILON: Float = 0.05f
+
+        private fun nanosForRate(hz: Float): Long {
+            val safeHz = if (hz.isFinite() && hz > 0f) hz.toDouble() else FALLBACK_DISPLAY_HZ.toDouble()
+            return (1_000_000_000.0 / safeHz).toLong().coerceAtLeast(1L)
+        }
+    }
+}
+

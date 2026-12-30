@@ -3,8 +3,8 @@ package com.izakfoster.vitro.ui.studio
 import android.os.Build
 import com.izakfoster.vitro.gl.FrameStats
 import com.izakfoster.vitro.gl.GlCaps
+import com.izakfoster.vitro.gl.GpuPassState
 import com.izakfoster.vitro.gl.GpuPassStats
-import com.izakfoster.vitro.gl.TierProfile
 import com.izakfoster.vitro.signals.ThermalStatus
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -45,8 +45,9 @@ data class DiagnosticsDeviceInfo(
 /**
  * Formats a structured, copy-ready JSON diagnostics snapshot for clipboard export.
  *
- * Pure formatting logic with no file I/O or render-thread interaction. Missing values are
- * explicitly emitted as `null` or `"N/A"` and never fabricated.
+ * Pure formatting logic with no file I/O or render-thread interaction. Reads tier,
+ * governor reason, resolution, and metrics from a single coherent [FrameStats] snapshot;
+ * missing or non-measured values are explicitly emitted as `null` or `"N/A"`.
  */
 object DiagnosticsLogFormatter {
 
@@ -57,15 +58,11 @@ object DiagnosticsLogFormatter {
 
     fun formatJson(
         stats: FrameStats,
-        effectiveTier: TierProfile,
-        governorReason: String?,
         thermalStatus: ThermalStatus,
         deviceInfo: DiagnosticsDeviceInfo,
     ): String {
         val obj = buildSnapshotObject(
             stats = stats,
-            effectiveTier = effectiveTier,
-            governorReason = governorReason,
             thermalStatus = thermalStatus,
             deviceInfo = deviceInfo,
         )
@@ -74,8 +71,6 @@ object DiagnosticsLogFormatter {
 
     internal fun buildSnapshotObject(
         stats: FrameStats,
-        effectiveTier: TierProfile,
-        governorReason: String?,
         thermalStatus: ThermalStatus,
         deviceInfo: DiagnosticsDeviceInfo,
     ): JsonObject {
@@ -115,8 +110,8 @@ object DiagnosticsLogFormatter {
             }
             putJsonObject("session") {
                 put("renderState", stats.state.name)
-                put("activeTier", effectiveTier.name)
-                put("governorReason", governorReason?.takeIf { it.isNotBlank() }?.let(::JsonPrimitive) ?: JsonNull)
+                put("activeTier", stats.tier.name)
+                put("governorReason", stats.governorReason?.takeIf { it.isNotBlank() }?.let(::JsonPrimitive) ?: JsonNull)
                 put("sceneResolution", sceneResolution)
                 put("sceneWidth", if (stats.sceneWidth > 0) JsonPrimitive(stats.sceneWidth) else JsonNull)
                 put("sceneHeight", if (stats.sceneHeight > 0) JsonPrimitive(stats.sceneHeight) else JsonNull)
@@ -148,6 +143,7 @@ object DiagnosticsLogFormatter {
                 put("supported", gpu.supported)
                 put("counterBits", if (gpu.counterBits > 0) JsonPrimitive(gpu.counterBits) else JsonNull)
                 put("unavailableReason", gpu.unavailableReason?.let(::JsonPrimitive) ?: JsonNull)
+                put("minSustainedSamples", gpu.minSustainedSamples)
                 put("scene", buildGpuPassObject(gpu.scene))
                 put("bloom", buildGpuPassObject(gpu.bloom))
                 put("composite", buildGpuPassObject(gpu.composite))
@@ -155,12 +151,22 @@ object DiagnosticsLogFormatter {
                 put("disjointInvalidatedQueries", gpu.totalDisjointInvalidatedCount)
                 put("skippedRingFullQueries", gpu.totalSkippedRingFullCount)
                 put("invalidResultCount", gpu.totalInvalidResultCount)
+                put("lifetimeDisjointEventsCount", gpu.lifetimeDisjointEventsCount)
+                putJsonObject("warmup") {
+                    put("disjointEventsCount", gpu.warmupDisjointEventsCount)
+                    put("disjointInvalidatedQueries", gpu.totalWarmupDisjointInvalidatedCount)
+                    put("skippedRingFullQueries", gpu.totalWarmupSkippedRingFullCount)
+                    put("invalidResultCount", gpu.totalWarmupInvalidResultCount)
+                    put("bloomSkippedDisabledFrames", gpu.bloom.warmupSkippedDisabledFrames)
+                }
             }
             putJsonObject("framePacing") {
                 put("measurementSource", pacing.source.name)
                 put("measurementSourceLabel", pacing.source.label)
                 put("isActualPresentationMeasurement", pacing.actualPresentationSupported)
                 put("limitationNote", pacing.sourceLimitationNote)
+                put("displayRefreshRateHz", roundedOrNull(pacing.displayRefreshRateHz, decimals = 2))
+                put("displayRefreshRateFallback", pacing.displayRefreshRateFallback)
                 put("actualPresentationIntervalP50Ms", roundedOrNull(pacing.actualIntervalP50Ms, decimals = 3))
                 put("actualPresentationIntervalP95Ms", roundedOrNull(pacing.actualIntervalP95Ms, decimals = 3))
                 put("proxyRenderLoopIntervalP50Ms", roundedOrNull(pacing.proxyIntervalP50Ms, decimals = 3))
@@ -183,19 +189,28 @@ object DiagnosticsLogFormatter {
                 put("gpuSkippedRingFullQueries", gpu.totalSkippedRingFullCount)
                 put("gpuInvalidResults", gpu.totalInvalidResultCount)
                 put("bloomSkippedDisabledFrames", gpu.bloom.skippedDisabledFrames)
+                put("gpuLifetimeDisjointEvents", gpu.lifetimeDisjointEventsCount)
             }
         }
     }
 
-    private fun buildGpuPassObject(pass: GpuPassStats): JsonObject = buildJsonObject {
-        put("state", pass.state.name)
-        put("p50Ms", roundedOrNull(pass.p50Ms, decimals = 3))
-        put("p95Ms", roundedOrNull(pass.p95Ms, decimals = 3))
-        put("sampleCount", pass.sampleCount)
-        put("skippedDisabledFrames", pass.skippedDisabledFrames)
-        put("skippedRingFullCount", pass.skippedRingFullCount)
-        put("disjointInvalidatedCount", pass.disjointInvalidatedCount)
-        put("invalidResultCount", pass.invalidResultCount)
+    private fun buildGpuPassObject(pass: GpuPassStats): JsonObject {
+        val isMeasured = pass.state == GpuPassState.MEASURED
+        val sampleCount = if (pass.state == GpuPassState.SKIPPED) 0 else pass.sampleCount
+        return buildJsonObject {
+            put("state", pass.state.name)
+            put("p50Ms", if (isMeasured) roundedOrNull(pass.p50Ms, decimals = 3) else JsonNull)
+            put("p95Ms", if (isMeasured) roundedOrNull(pass.p95Ms, decimals = 3) else JsonNull)
+            put("sampleCount", sampleCount)
+            put("skippedDisabledFrames", pass.skippedDisabledFrames)
+            put("skippedRingFullCount", pass.skippedRingFullCount)
+            put("disjointInvalidatedCount", pass.disjointInvalidatedCount)
+            put("invalidResultCount", pass.invalidResultCount)
+            put("warmupSkippedDisabledFrames", pass.warmupSkippedDisabledFrames)
+            put("warmupSkippedRingFullCount", pass.warmupSkippedRingFullCount)
+            put("warmupDisjointInvalidatedCount", pass.warmupDisjointInvalidatedCount)
+            put("warmupInvalidResultCount", pass.warmupInvalidResultCount)
+        }
     }
 
     private fun roundedOrNull(value: Double?, decimals: Int): kotlinx.serialization.json.JsonElement {

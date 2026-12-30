@@ -44,7 +44,9 @@ class Renderer {
     private var activeScene: LoadedScene? = null
     private var colorSampleTarget: RenderTarget? = null
     private var colorSampleBuffer: ByteBuffer? = null
-    private val gpuPassTimer = GpuPassTimer()
+    private val gpuPassTimer = GpuPassTimer(
+        backend = Gles30GpuTimerBackend(::onUpstreamGlErrorBeforeTimer),
+    )
 
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
@@ -230,7 +232,7 @@ class Renderer {
         val post = postOverride ?: scene.defaultPost
 
         // Non-blocking poll of previously issued GPU timer queries before opening new ones.
-        gpuPassTimer.pollCompletedQueries()
+        gpuPassTimer.pollCompletedQueries(isSustainedPhase = recordGpuTimingStats)
 
         // Pass 1: Scene -> HDR target at tier-scaled resolution
         val sceneTimed = gpuPassTimer.beginPass(GpuPass.SCENE, recordInStats = recordGpuTimingStats)
@@ -271,7 +273,7 @@ class Renderer {
                 }
             }
         } else {
-            gpuPassTimer.recordPassSkipped(GpuPass.BLOOM)
+            gpuPassTimer.recordPassSkipped(GpuPass.BLOOM, recordInStats = recordGpuTimingStats)
             0
         }
 
@@ -455,6 +457,14 @@ class Renderer {
         isInitialized = false
         isSafeMode = true
         lastFrameRenderedScene = false
+    }
+
+    private fun onUpstreamGlErrorBeforeTimer(errorCode: Int, boundary: String) {
+        if (errorCode == GLES30.GL_NO_ERROR) return
+        glErrorCount++
+        if (BuildConfig.DEBUG) {
+            Log.e(TAG, "GL error 0x${errorCode.toString(16)} before timer $boundary")
+        }
     }
 
     private fun checkGlError(tag: String) {

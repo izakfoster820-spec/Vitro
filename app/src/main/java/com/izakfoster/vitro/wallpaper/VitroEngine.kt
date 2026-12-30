@@ -48,8 +48,10 @@ class VitroEngine(
     private val notifyColorsChangedCallback: () -> Unit,
     private val keyguardLockedProvider: () -> Boolean = { false },
     private val displayRotationProvider: () -> DisplayRotation = { DisplayRotation.ROTATION_0 },
+    private val displayRefreshRateSource: com.izakfoster.vitro.gl.DisplayRefreshRateSource? = null,
     private val clock: Clock = SystemClock,
 ) {
+    private val appContext: Context = context.applicationContext ?: context
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -192,7 +194,14 @@ class VitroEngine(
             lockSignal = LockSignal(clock = clock, initialState = initialLockState)
 
             val role = if (isPreviewCached) "Preview" else "Live"
-            val thread = RenderThread("VitroRender-$role-$engineId", DefaultGlCapsProvider, clock)
+            val refreshSource = displayRefreshRateSource
+                ?: com.izakfoster.vitro.gl.AndroidDisplayRefreshRateSource.fromContext(appContext)
+            val thread = RenderThread(
+                name = "VitroRender-$role-$engineId",
+                caps = DefaultGlCapsProvider,
+                clock = clock,
+                displayRefreshRateSource = refreshSource,
+            )
             thread.inputSampler = ::sampleInputsOnRenderThread
             thread.onColorSampled = ::handleColorSampleOnRenderThread
             renderThread = thread

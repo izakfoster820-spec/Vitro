@@ -193,12 +193,28 @@ class PerfMetricsTest {
         assertEquals(20.0, snap.delayedFrameEstimatePercent!!, 1e-6)
 
         // Switching tier target to 30 FPS (targetInterval = 33.333 ms -> threshold = 50.0 ms):
-        // The 33.33 ms frames are no longer delayed relative to 30 FPS.
+        // Historical 60 FPS samples must be cleared rather than retroactively scored against 30 FPS.
         pacing.setTargetFps(30.0)
-        val snap30 = pacing.snapshot(isSustainedReady = true)
-        assertEquals(1000.0 / 30.0, snap30.targetIntervalMs, 1e-9)
-        assertEquals(0, snap30.delayedFrameEstimateCount)
-        assertEquals(0.0, snap30.delayedFrameEstimatePercent!!, 1e-6)
+        val snap30Cleared = pacing.snapshot(isSustainedReady = true)
+        assertEquals(30.0, snap30Cleared.targetFps, 1e-9)
+        assertEquals(1000.0 / 30.0, snap30Cleared.targetIntervalMs, 1e-9)
+        assertEquals(0, snap30Cleared.intervalSampleCount)
+        assertEquals(0, snap30Cleared.swapSampleCount)
+        assertNull(snap30Cleared.proxyIntervalP50Ms)
+        assertNull(snap30Cleared.proxyIntervalP95Ms)
+        assertNull(snap30Cleared.delayedFrameEstimatePercent)
+
+        // Fresh 30 FPS frames (33.33 ms each) establish a new anchor and score 0 delayed frames.
+        ts += 33_330_000L
+        assertTrue(pacing.recordPresentedFrame(timestampNanos = ts, swapDurationNanos = 12_000_000L))
+        repeat(4) {
+            ts += 33_330_000L
+            assertTrue(pacing.recordPresentedFrame(timestampNanos = ts, swapDurationNanos = 12_000_000L))
+        }
+        val snap30Measured = pacing.snapshot(isSustainedReady = true)
+        assertEquals(4, snap30Measured.intervalSampleCount)
+        assertEquals(0, snap30Measured.delayedFrameEstimateCount)
+        assertEquals(0.0, snap30Measured.delayedFrameEstimatePercent!!, 1e-6)
     }
 
     @Test
@@ -229,4 +245,239 @@ class PerfMetricsTest {
         assertEquals(16.0, snap.proxyIntervalP50Ms!!, 1e-6)
         assertEquals(16.0, snap.proxyIntervalP95Ms!!, 1e-6)
     }
+
+    @Test
+    fun display60HzWith60FpsTargetKeeps60FpsTargetUnder33MsMissedVsyncOverload() {
+        val session = RenderInstrumentationSession(
+            cpuTracker = CpuFrameStatsTracker(warmupTarget = 0, windowCapacity = 300, minSustainedSamples = 5),
+        )
+        session.updatePhysicalDisplayHz(60.0f)
+        session.setTier(TierProfile.ULTRA)
+
+        var ts = 1_000_000_000L
+        repeat(40) {
+            ts += 33_333_333L
+            assertTrue(session.shouldDrawOnVsync(ts))
+            session.markVsyncPresented(ts)
+            assertTrue(session.cpuTracker.recordValidFrame(8_000_000L, 33_333_333L, ts))
+            assertTrue(session.pacingTracker.recordPresentedFrame(ts, 25_000_000L, includeInSustainedWindow = true))
+        }
+
+        assertEquals(60.0f, session.physicalDisplayHz, 1e-4f)
+        assertFalse(session.isDisplayHzFallback)
+        assertEquals(60.0f, session.effectiveTargetFps, 1e-4f)
+
+        val snap = session.pacingTracker.snapshot(isSustainedReady = true)
+        assertEquals(60.0, snap.displayRefreshRateHz, 1e-4)
+        assertFalse(snap.displayRefreshRateFallback)
+        assertEquals(60.0, snap.targetFps, 1e-4)
+        assertEquals(1000.0 / 60.0, snap.targetIntervalMs, 1e-4)
+        assertEquals(39, snap.intervalSampleCount)
+        assertEquals(39, snap.delayedFrameEstimateCount)
+        assertEquals(100.0, snap.delayedFrameEstimatePercent!!, 1e-6)
+    }
+
+    @Test
+    fun display120HzWith60FpsCapKeeps60FpsTargetUnder25MsOverload() {
+        val session = RenderInstrumentationSession(
+            cpuTracker = CpuFrameStatsTracker(warmupTarget = 0, windowCapacity = 300, minSustainedSamples = 5),
+        )
+        session.updatePhysicalDisplayHz(120.0f)
+        session.setTier(TierProfile.BALANCED) // 60 FPS cap on 120 Hz display -> divisor 2 -> 60 FPS
+
+        var ts = 1_000_000_000L
+        repeat(40) {
+            // 3 hardware vsyncs at 120 Hz = 25.0 ms (slightly > 1.5 * 16.667 ms threshold when 25.1 ms)
+            ts += 25_100_000L
+            assertTrue(session.shouldDrawOnVsync(ts))
+            session.markVsyncPresented(ts)
+            assertTrue(session.cpuTracker.recordValidFrame(7_000_000L, 25_100_000L, ts))
+            assertTrue(session.pacingTracker.recordPresentedFrame(ts, 18_000_000L, includeInSustainedWindow = true))
+        }
+
+        assertEquals(120.0f, session.physicalDisplayHz, 1e-4f)
+        assertEquals(60.0f, session.effectiveTargetFps, 1e-4f)
+
+        val snap = session.pacingTracker.snapshot(isSustainedReady = true)
+        assertEquals(120.0, snap.displayRefreshRateHz, 1e-4)
+        assertEquals(60.0, snap.targetFps, 1e-4)
+        assertEquals(39, snap.delayedFrameEstimateCount)
+        assertEquals(100.0, snap.delayedFrameEstimatePercent!!, 1e-6)
+    }
+
+    @Test
+    fun display120HzWith120FpsTargetUpdatesOnActualPhysicalRefreshRateChange() {
+        var gpuResets = 0
+        val session = RenderInstrumentationSession(
+            cpuTracker = CpuFrameStatsTracker(warmupTarget = 0, windowCapacity = 300, minSustainedSamples = 3),
+            onResetGpuStats = { gpuResets++ },
+        )
+        session.updatePhysicalDisplayHz(120.0f)
+        session.setFpsCap(120)
+        assertEquals(120.0f, session.effectiveTargetFps, 1e-4f)
+
+        var ts = 1_000_000_000L
+        repeat(10) {
+            ts += 8_333_333L
+            session.cpuTracker.recordValidFrame(2_000_000L, 8_333_333L, ts)
+            session.pacingTracker.recordPresentedFrame(ts, 6_000_000L, includeInSustainedWindow = true)
+        }
+        assertEquals(9, session.pacingTracker.snapshot(isSustainedReady = true).intervalSampleCount)
+
+        val resetsBefore = gpuResets
+        assertTrue(session.updatePhysicalDisplayHz(60.0f))
+        assertEquals(60.0f, session.physicalDisplayHz, 1e-4f)
+        assertEquals(60.0f, session.effectiveTargetFps, 1e-4f)
+        assertEquals(resetsBefore + 1, gpuResets)
+
+        val afterChange = session.pacingTracker.snapshot(isSustainedReady = true)
+        assertEquals(60.0, afterChange.displayRefreshRateHz, 1e-4)
+        assertEquals(60.0, afterChange.targetFps, 1e-4)
+        assertEquals(0, afterChange.intervalSampleCount)
+        assertNull(afterChange.proxyIntervalP50Ms)
+        assertEquals(0, session.cpuTracker.snapshot().sustainedSampleCount)
+    }
+
+    @Test
+    fun missedChoreographerCallbacksNeverModifyPhysicalDisplayRefreshRate() {
+        val session = RenderInstrumentationSession()
+        session.updatePhysicalDisplayHz(90.0f)
+        session.setTier(TierProfile.BALANCED) // 90 Hz / 2 = 45 FPS
+
+        var ts = 1_000_000_000L
+        val erraticDeltasMs = listOf(33.3, 50.0, 83.3, 44.4, 66.7, 99.0, 22.2, 55.5)
+        repeat(5) {
+            for (dtMs in erraticDeltasMs) {
+                ts += (dtMs * 1_000_000.0).toLong()
+                if (session.shouldDrawOnVsync(ts)) {
+                    session.markVsyncPresented(ts)
+                }
+            }
+        }
+
+        assertEquals(90.0f, session.physicalDisplayHz, 1e-4f)
+        assertEquals(45.0f, session.effectiveTargetFps, 1e-4f)
+        assertFalse(session.isDisplayHzFallback)
+    }
+
+    @Test
+    fun targetFpsChangeResetsHistoricalIntervalsWithoutArtificialTransitionSpike() {
+        val pacing = FramePacingTracker(windowCapacity = 300, delayedThresholdMultiplier = 1.5)
+        pacing.setTargetFps(30.0)
+
+        var ts = 1_000_000_000L
+        // Anchor + 5 frames at 30 FPS (33.33 ms intervals).
+        repeat(6) {
+            ts += 33_333_333L
+            assertTrue(pacing.recordPresentedFrame(timestampNanos = ts, swapDurationNanos = 20_000_000L))
+        }
+        assertEquals(5, pacing.snapshot(isSustainedReady = true).intervalSampleCount)
+
+        // Switch to 60 FPS: must clear old 33.33 ms intervals and break anchor continuity.
+        assertTrue(pacing.setTargetFps(60.0))
+        val immediatelyAfter = pacing.snapshot(isSustainedReady = true)
+        assertEquals(0, immediatelyAfter.intervalSampleCount)
+        assertEquals(0, immediatelyAfter.delayedFrameEstimateCount)
+        assertNull(immediatelyAfter.delayedFrameEstimatePercent)
+
+        // Next frame arrives 33.33 ms after the last 30 FPS frame (transition boundary),
+        // followed by steady 16.67 ms frames. The boundary must NOT count as a delayed 60 FPS frame.
+        ts += 33_333_333L
+        assertTrue(pacing.recordPresentedFrame(timestampNanos = ts, swapDurationNanos = 8_000_000L))
+        repeat(5) {
+            ts += 16_666_667L
+            assertTrue(pacing.recordPresentedFrame(timestampNanos = ts, swapDurationNanos = 8_000_000L))
+        }
+
+        val after60 = pacing.snapshot(isSustainedReady = true)
+        assertEquals(5, after60.intervalSampleCount)
+        assertEquals(0, after60.delayedFrameEstimateCount)
+        assertEquals(0.0, after60.delayedFrameEstimatePercent!!, 1e-6)
+        assertEquals(16.67, after60.proxyIntervalP50Ms!!, 0.05)
+    }
+
+    @Test
+    fun missingOrInvalidDisplayRefreshRateUsesDocumented60HzFallback() {
+        val session = RenderInstrumentationSession()
+        session.updatePhysicalDisplayHz(120.0f)
+        assertFalse(session.isDisplayHzFallback)
+        assertEquals(120.0f, session.physicalDisplayHz, 1e-4f)
+
+        for (invalid in listOf(null, 0f, -60f, Float.NaN, Float.POSITIVE_INFINITY, 5f, 5_000f)) {
+            session.updatePhysicalDisplayHz(invalid)
+            assertEquals(RenderInstrumentationSession.FALLBACK_DISPLAY_HZ, session.physicalDisplayHz, 1e-4f)
+            assertTrue(session.isDisplayHzFallback)
+            val snap = session.pacingTracker.snapshot(isSustainedReady = true)
+            assertEquals(60.0, snap.displayRefreshRateHz, 1e-4)
+            assertTrue(snap.displayRefreshRateFallback)
+        }
+    }
+
+    @Test
+    fun measurementSessionResetsOnlyOnActualDimensionChangeAndInvalidatingTransitions() {
+        var gpuResets = 0
+        val session = RenderInstrumentationSession(
+            cpuTracker = CpuFrameStatsTracker(warmupTarget = 0, windowCapacity = 300, minSustainedSamples = 3),
+            onResetGpuStats = { gpuResets++ },
+        )
+
+        fun seedSustainedFrames(startTs: Long): Long {
+            var ts = startTs
+            repeat(5) {
+                ts += 16_666_667L
+                session.cpuTracker.recordValidFrame(2_000_000L, 16_666_667L, ts)
+                session.pacingTracker.recordPresentedFrame(ts, 12_000_000L, includeInSustainedWindow = true)
+            }
+            return ts
+        }
+
+        // Initial surface attachment initializes dimensions and resets.
+        session.onSurfaceAttached(surfaceIdentity = 101, width = 1080, height = 2400)
+        session.onPackageActivated(bloomActive = true)
+        var ts = seedSustainedFrames(1_000_000_000L)
+        assertEquals(MeasurementPhase.SUSTAINED_MEASUREMENT, session.cpuTracker.snapshot().phase)
+        val resetsAfterSeed = gpuResets
+
+        // Redundant resize with identical dimensions must NOT reset sustained stats.
+        assertFalse(session.onSurfaceResized(1080, 2400))
+        assertEquals(resetsAfterSeed, gpuResets)
+        assertEquals(MeasurementPhase.SUSTAINED_MEASUREMENT, session.cpuTracker.snapshot().phase)
+        assertEquals(5, session.cpuTracker.snapshot().sustainedSampleCount)
+
+        // Actual dimension change (e.g. rotation / fold) MUST reset CPU, pacing, and GPU stats.
+        assertTrue(session.onSurfaceResized(2400, 1080))
+        assertEquals(resetsAfterSeed + 1, gpuResets)
+        assertEquals(0, session.cpuTracker.snapshot().sustainedSampleCount)
+        assertNull(session.cpuTracker.snapshot().p50Ms)
+        assertEquals(0, session.pacingTracker.snapshot(isSustainedReady = true).intervalSampleCount)
+
+        // Same bloom state applied again must NOT reset.
+        ts = seedSustainedFrames(ts)
+        val resetsBeforeNoopBloom = gpuResets
+        assertFalse(session.onBloomStateApplied(bloomActive = true))
+        assertEquals(resetsBeforeNoopBloom, gpuResets)
+        assertEquals(5, session.cpuTracker.snapshot().sustainedSampleCount)
+
+        // Effective Bloom active -> inactive transition MUST reset stats.
+        assertTrue(session.onBloomStateApplied(bloomActive = false))
+        assertEquals(resetsBeforeNoopBloom + 1, gpuResets)
+        assertEquals(0, session.cpuTracker.snapshot().sustainedSampleCount)
+
+        // Surface recreation with a new Surface identity MUST reset stats even at same dimensions.
+        ts = seedSustainedFrames(ts)
+        val resetsBeforeReattach = gpuResets
+        session.onSurfaceAttached(surfaceIdentity = 202, width = 2400, height = 1080)
+        assertEquals(resetsBeforeReattach + 1, gpuResets)
+        assertEquals(0, session.cpuTracker.snapshot().sustainedSampleCount)
+
+        // Invalidating state transition (ERROR / SAFE_MODE / FAILED / failed load) MUST reset stats.
+        seedSustainedFrames(ts)
+        val resetsBeforeError = gpuResets
+        session.onInvalidatingStateTransition()
+        assertEquals(resetsBeforeError + 1, gpuResets)
+        assertEquals(0, session.cpuTracker.snapshot().sustainedSampleCount)
+        assertNull(session.cpuTracker.snapshot().p50Ms)
+        assertEquals(0, session.pacingTracker.snapshot(isSustainedReady = true).intervalSampleCount)
+    }
 }
+

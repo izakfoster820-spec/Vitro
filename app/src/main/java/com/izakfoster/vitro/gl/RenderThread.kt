@@ -1,10 +1,13 @@
 package com.izakfoster.vitro.gl
 
+import android.content.Context
+import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Message
 import android.util.Log
 import android.view.Choreographer
+import android.view.Display
 import android.view.Surface
 import com.izakfoster.vitro.core.Clock
 import com.izakfoster.vitro.core.SystemClock
@@ -16,13 +19,13 @@ import com.izakfoster.vitro.signals.UniformInputs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.Closeable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.abs
 
 enum class RenderState {
     OK,
@@ -36,6 +39,7 @@ data class RenderConfig(
     val paramValues: Map<String, ParamValue> = emptyMap(),
     val postOverride: PostSpec? = null,
     val effectiveTier: TierProfile = TierProfile.BALANCED,
+    val governorReason: String? = null,
     val configRevision: Long = 0L,
 )
 
@@ -44,6 +48,7 @@ data class FrameStats(
     /** Retained EMA of total frame+swap duration (explicitly EMA; never p50/p95/p99). */
     val frameMs: Float = 0f,
     val tier: TierProfile = TierProfile.BALANCED,
+    val governorReason: String? = null,
     val hdrFormat: HdrFormat = HdrFormat.RGBA8,
     val state: RenderState = RenderState.SAFE_MODE,
     val sceneWidth: Int = 0,
@@ -64,6 +69,79 @@ data class FrameStats(
 )
 
 /**
+ * Source of physical display refresh-rate metadata decoupled from render-thread Choreographer
+ * callback deltas so missed vsyncs under GPU/CPU load can never alter target FPS.
+ */
+interface DisplayRefreshRateSource {
+    fun currentRefreshRateHz(): Float?
+
+    fun observe(handler: Handler, onChanged: (Float?) -> Unit): Closeable = Closeable {}
+}
+
+/**
+ * Lifecycle-safe Android [DisplayManager] adapter querying the target display's physical
+ * refresh rate (with fallback to [Display.DEFAULT_DISPLAY]).
+ */
+class AndroidDisplayRefreshRateSource(
+    private val displayManager: DisplayManager?,
+    private val displayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY },
+) : DisplayRefreshRateSource {
+
+    override fun currentRefreshRateHz(): Float? {
+        val dm = displayManager ?: return null
+        val targetId = runCatching { displayIdProvider() }.getOrDefault(Display.DEFAULT_DISPLAY)
+        val display = runCatching {
+            dm.getDisplay(targetId) ?: dm.getDisplay(Display.DEFAULT_DISPLAY)
+        }.getOrNull() ?: return null
+        return runCatching { display.refreshRate }
+            .getOrNull()
+            ?.takeIf { it.isFinite() && it > 0f }
+    }
+
+    override fun observe(handler: Handler, onChanged: (Float?) -> Unit): Closeable {
+        val dm = displayManager ?: return Closeable {}
+        val closed = AtomicBoolean(false)
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {
+                if (!closed.get()) onChanged(currentRefreshRateHz())
+            }
+
+            override fun onDisplayRemoved(displayId: Int) {
+                if (!closed.get()) onChanged(currentRefreshRateHz())
+            }
+
+            override fun onDisplayChanged(displayId: Int) {
+                if (!closed.get()) onChanged(currentRefreshRateHz())
+            }
+        }
+        val registered = runCatching {
+            dm.registerDisplayListener(listener, handler)
+            true
+        }.getOrDefault(false)
+        return Closeable {
+            if (closed.compareAndSet(false, true) && registered) {
+                try {
+                    dm.unregisterDisplayListener(listener)
+                } catch (_: Throwable) {
+                    // Best-effort cleanup.
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun fromContext(
+            context: Context,
+            displayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY },
+        ): AndroidDisplayRefreshRateSource {
+            val appContext = context.applicationContext ?: context
+            val dm = runCatching { appContext.getSystemService(DisplayManager::class.java) }.getOrNull()
+            return AndroidDisplayRefreshRateSource(dm, displayIdProvider)
+        }
+    }
+}
+
+/**
  * Dedicated GL render thread owning one [EglCore], one [Renderer], and one [Choreographer] (§3.1).
  *
  * Public API matches Blueprint §3.1 verbatim:
@@ -78,6 +156,7 @@ class RenderThread(
     name: String,
     private val caps: GlCapsProvider = DefaultGlCapsProvider,
     private val clock: Clock = SystemClock,
+    private val displayRefreshRateSource: DisplayRefreshRateSource? = null,
 ) {
     @Volatile
     var inputs: UniformInputs = UniformInputs.Neutral
@@ -106,10 +185,13 @@ class RenderThread(
     private val renderer = Renderer()
     private val watchdog = FrameWatchdog(clock)
     private val recoveryTracker = ContextRecoveryTracker(clock)
-    private val cpuStatsTracker = CpuFrameStatsTracker()
-    private val pacingTracker = FramePacingTracker()
+    private val instrumentation = RenderInstrumentationSession(
+        onResetGpuStats = renderer::resetGpuTimingStats,
+    )
 
     private var choreographer: Choreographer? = null
+    private var displayListenerCloseable: Closeable? = null
+    private var hasExplicitDisplayHzOverride: Boolean = false
     private var glCaps: GlCaps? = null
     private var attachedSurface: Surface? = null
     private var surfaceWidth: Int = 0
@@ -136,18 +218,6 @@ class RenderThread(
     // uTime clock (B6: counts visible seconds; wraps at invisibility >= 3600s, hard wrap 14400s)
     private var visibleTimeSec: Float = 0f
     private var lastTimeTickNanos: Long = 0L
-
-    // Vsync & divisor pacing (§3.4, §3.6)
-    private var displayHz: Float = 60f
-    private var vsyncPeriodNanos: Long = 16_666_667L
-    private var effectiveFps: Float = 60f
-    private var targetIntervalNanos: Long = 16_666_667L
-    private var lastPresentNanos: Long = 0L
-    private var lastVsyncNanos: Long = 0L
-    private val vsyncDeltas = LongArray(VSYNC_SAMPLE_WINDOW)
-    private val vsyncScratch = LongArray(VSYNC_SAMPLE_WINDOW)
-    private var vsyncDeltaCount: Int = 0
-    private var vsyncDeltaIndex: Int = 0
 
     // Stats telemetry window (~2 Hz)
     private var statsWindowStartNanos: Long = 0L
@@ -193,6 +263,12 @@ class RenderThread(
         pendingConfig.set(config)
         handler.removeMessages(MSG_APPLY_CONFIG)
         handler.sendEmptyMessage(MSG_APPLY_CONFIG)
+    }
+
+    fun setDisplayRefreshRateHz(refreshRateHz: Float) {
+        if (isReleased.get()) return
+        handler.removeMessages(MSG_DISPLAY_REFRESH_CHANGED)
+        handler.sendMessage(handler.obtainMessage(MSG_DISPLAY_REFRESH_CHANGED, refreshRateHz))
     }
 
     fun trimMemory() {
@@ -301,6 +377,10 @@ class RenderThread(
                         latch.countDown()
                     }
                 }
+                MSG_DISPLAY_REFRESH_CHANGED -> handleDisplayRefreshChanged(
+                    reportedHz = msg.obj as? Float,
+                    isExplicitOverride = true,
+                )
             }
         } catch (t: Throwable) {
             handleUnexpectedError("msg=${msg.what}", t)
@@ -310,9 +390,33 @@ class RenderThread(
     private fun handleInit() {
         if (isReleased.get()) return
         choreographer = Choreographer.getInstance()
-        updatePacingForTier(currentConfig.effectiveTier)
+        instrumentation.setTier(currentConfig.effectiveTier)
+        if (!hasExplicitDisplayHzOverride) {
+            instrumentation.updatePhysicalDisplayHz(displayRefreshRateSource?.currentRefreshRateHz())
+        }
+        try {
+            displayListenerCloseable?.close()
+        } catch (_: Throwable) {
+            // Best-effort cleanup.
+        }
+        displayListenerCloseable = displayRefreshRateSource?.observe(handler) { hz ->
+            if (!hasExplicitDisplayHzOverride) {
+                handleDisplayRefreshChanged(hz, isExplicitOverride = false)
+            }
+        }
         initializeGlContext()
         publishStats()
+    }
+
+    private fun handleDisplayRefreshChanged(reportedHz: Float?, isExplicitOverride: Boolean) {
+        if (isReleased.get()) return
+        if (isExplicitOverride) {
+            hasExplicitDisplayHzOverride = true
+        }
+        if (instrumentation.updatePhysicalDisplayHz(reportedHz)) {
+            applySurfaceFrameRateHint(attachedSurface, instrumentation.effectiveTargetFps)
+            publishStats()
+        }
     }
 
     private fun initializeGlContext(): Boolean {
@@ -336,7 +440,12 @@ class RenderThread(
         surfaceWidth = width.coerceAtLeast(1)
         surfaceHeight = height.coerceAtLeast(1)
 
+        if (!hasExplicitDisplayHzOverride && displayRefreshRateSource != null) {
+            instrumentation.updatePhysicalDisplayHz(displayRefreshRateSource.currentRefreshRateHz())
+        }
+
         if (!eglCore.isInitialized && !initializeGlContext()) {
+            instrumentation.onInvalidatingStateTransition()
             publishStats()
             return
         }
@@ -344,15 +453,21 @@ class RenderThread(
         if (!eglCore.createWindowSurface(surface)) {
             renderState = RenderState.ERROR
             lastErrorMessage = "Failed to create EGL window surface"
+            instrumentation.onInvalidatingStateTransition()
             publishStats()
             return
         }
 
+        instrumentation.onSurfaceAttached(
+            surfaceIdentity = System.identityHashCode(surface),
+            width = surfaceWidth,
+            height = surfaceHeight,
+        )
         renderer.onSurfaceResized(surfaceWidth, surfaceHeight, currentConfig.effectiveTier)
-        applySurfaceFrameRateHint(surface, effectiveFps)
+        applySurfaceFrameRateHint(surface, instrumentation.effectiveTargetFps)
 
         if (gateOpen && renderState != RenderState.FAILED) {
-            lastPresentNanos = 0L
+            instrumentation.resetPresentCadence()
             renderAndSwap(advanceTime = false, frameTimeNanos = clock.monotonicNanos())
             scheduleNextVsync()
         }
@@ -361,18 +476,17 @@ class RenderThread(
 
     private fun handleResize(width: Int, height: Int) {
         if (isReleased.get()) return
-        surfaceWidth = width.coerceAtLeast(0)
-        surfaceHeight = height.coerceAtLeast(0)
+        val nextWidth = width.coerceAtLeast(0)
+        val nextHeight = height.coerceAtLeast(0)
+        val dimensionsChanged = instrumentation.onSurfaceResized(nextWidth, nextHeight)
+        surfaceWidth = nextWidth
+        surfaceHeight = nextHeight
         if (eglCore.isInitialized && surfaceWidth > 0 && surfaceHeight > 0) {
             renderer.onSurfaceResized(surfaceWidth, surfaceHeight, currentConfig.effectiveTier)
             publishStats()
+        } else if (dimensionsChanged) {
+            publishStats()
         }
-    }
-
-    private fun resetPerformanceStats() {
-        cpuStatsTracker.reset()
-        pacingTracker.reset()
-        renderer.resetGpuTimingStats()
     }
 
     private fun handleSetGate(open: Boolean) {
@@ -384,14 +498,17 @@ class RenderThread(
             // B6: wrap uTime only at an invisibility boundary once >= 3600 s.
             visibleTimeSec = wrapVisibleTimeOnGateOpen(visibleTimeSec)
             lastTimeTickNanos = 0L
-            lastPresentNanos = 0L
-            lastVsyncNanos = 0L
             statsWindowStartNanos = clock.monotonicNanos()
             statsWindowFrames = 0
             watchdog.onGateOpened()
-            resetPerformanceStats()
+            if (!hasExplicitDisplayHzOverride && displayRefreshRateSource != null) {
+                instrumentation.updatePhysicalDisplayHz(displayRefreshRateSource.currentRefreshRateHz())
+            }
+            instrumentation.resetPresentCadence()
+            instrumentation.resetStats()
 
             if (eglCore.hasWindowSurface && !detachRequested.get() && renderState != RenderState.FAILED) {
+                applySurfaceFrameRateHint(attachedSurface, instrumentation.effectiveTargetFps)
                 // §3.6: first frame on gate-open draws immediately with fresh inputs.
                 renderAndSwap(advanceTime = false, frameTimeNanos = clock.monotonicNanos())
                 scheduleNextVsync()
@@ -399,7 +516,8 @@ class RenderThread(
         } else {
             cancelVsync()
             watchdog.onGateClosed()
-            resetPerformanceStats()
+            instrumentation.resetPresentCadence()
+            instrumentation.resetStats()
             lastTimeTickNanos = 0L
         }
         publishStats()
@@ -412,10 +530,9 @@ class RenderThread(
         currentConfig = cfg
 
         if (cfg.effectiveTier != prevTier) {
-            updatePacingForTier(cfg.effectiveTier)
-            applySurfaceFrameRateHint(attachedSurface, effectiveFps)
+            instrumentation.setTier(cfg.effectiveTier)
+            applySurfaceFrameRateHint(attachedSurface, instrumentation.effectiveTargetFps)
             watchdog.reset()
-            resetPerformanceStats()
             if (eglCore.isInitialized && surfaceWidth > 0 && surfaceHeight > 0) {
                 renderer.onSurfaceResized(surfaceWidth, surfaceHeight, cfg.effectiveTier)
             }
@@ -433,7 +550,7 @@ class RenderThread(
             renderState = RenderState.SAFE_MODE
             lastErrorMessage = null
             appliedConfigRevision = cfg.configRevision
-            resetPerformanceStats()
+            instrumentation.onInvalidatingStateTransition()
             publishStats()
             return
         }
@@ -484,6 +601,12 @@ class RenderThread(
             if (targetPkg == loadedPackage && renderState == RenderState.ERROR) {
                 renderState = RenderState.OK
                 lastErrorMessage = null
+                instrumentation.resetStats()
+            }
+            val loaded = loadedPackage
+            if (loaded != null) {
+                val effectivePost = cfg.postOverride ?: loaded.post
+                instrumentation.onBloomStateApplied(isBloomActive(effectivePost))
             }
             if (cfg.paramValues != prevConfig.paramValues || cfg.postOverride != prevConfig.postOverride) {
                 val now = clock.monotonicNanos()
@@ -507,6 +630,7 @@ class RenderThread(
             renderState = RenderState.ERROR
             lastErrorMessage = payload.error
             appliedConfigRevision = payload.configRevision
+            instrumentation.onInvalidatingStateTransition()
             publishStats()
             return
         }
@@ -516,7 +640,10 @@ class RenderThread(
     }
 
     private fun loadPackageOnGlThread(pkg: LoadedPackage, preDecoded: List<DecodedTexture>?) {
-        if (!eglCore.isInitialized && !initializeGlContext()) return
+        if (!eglCore.isInitialized && !initializeGlContext()) {
+            instrumentation.onInvalidatingStateTransition()
+            return
+        }
         when (val result = renderer.loadPackage(pkg, preDecoded)) {
             is Renderer.LoadResult.Success -> {
                 loadedPackage = pkg
@@ -524,7 +651,8 @@ class RenderThread(
                 renderState = RenderState.OK
                 lastErrorMessage = null
                 watchdog.reset()
-                resetPerformanceStats()
+                val effectivePost = currentConfig.postOverride ?: pkg.post
+                instrumentation.onPackageActivated(isBloomActive(effectivePost))
                 colorSamplePending = true
                 framesUntilColorSample = INITIAL_COLOR_SAMPLE_DELAY_FRAMES
                 colorSampleEarliestNanos = 0L
@@ -536,13 +664,14 @@ class RenderThread(
                 pendingOrLoadedPackage = loadedPackage
                 renderState = RenderState.ERROR
                 lastErrorMessage = "${result.stage}: ${result.message}"
+                instrumentation.onInvalidatingStateTransition()
             }
         }
     }
 
     private fun handleDetachSurface() {
         cancelVsync()
-        pacingTracker.onDiscontinuity()
+        instrumentation.onSurfaceDetached()
         eglCore.destroyWindowSurface()
         attachedSurface = null
         detachRequested.set(false)
@@ -550,6 +679,12 @@ class RenderThread(
 
     private fun handleRelease() {
         cancelVsync()
+        try {
+            displayListenerCloseable?.close()
+        } catch (_: Throwable) {
+            // Best-effort cleanup.
+        }
+        displayListenerCloseable = null
         attachedSurface = null
         loadedPackage = null
         pendingOrLoadedPackage = null
@@ -567,16 +702,13 @@ class RenderThread(
             return
         }
 
-        updateVsyncEstimate(frameTimeNanos)
         scheduleNextVsync()
 
-        val shouldDraw = lastPresentNanos == 0L ||
-            (frameTimeNanos - lastPresentNanos) >= (targetIntervalNanos - vsyncPeriodNanos / 2L)
-        if (!shouldDraw) return
+        if (!instrumentation.shouldDrawOnVsync(frameTimeNanos)) return
 
         val presented = renderAndSwap(advanceTime = true, frameTimeNanos = frameTimeNanos)
         if (presented) {
-            lastPresentNanos = frameTimeNanos
+            instrumentation.markVsyncPresented(frameTimeNanos)
         }
     }
 
@@ -598,8 +730,8 @@ class RenderThread(
         try {
             if (!eglCore.makeWindowCurrent()) {
                 if (advanceTime && gateOpen) {
-                    cpuStatsTracker.recordInvalidFrame()
-                    pacingTracker.onDiscontinuity()
+                    instrumentation.cpuTracker.recordInvalidFrame()
+                    instrumentation.pacingTracker.onDiscontinuity()
                 }
                 return handleSwapFailure(SwapResult.SURFACE_LOST)
             }
@@ -620,7 +752,7 @@ class RenderThread(
                     gateOpen &&
                     renderState == RenderState.OK &&
                     !shouldSampleColors &&
-                    cpuStatsTracker.isWarmupComplete
+                    instrumentation.cpuTracker.isWarmupComplete
             renderer.renderFrame(
                 timeSec = visibleTimeSec,
                 inputs = frameInputs,
@@ -668,16 +800,16 @@ class RenderThread(
                 }
                 else -> {
                     if (advanceTime && gateOpen) {
-                        cpuStatsTracker.recordInvalidFrame()
-                        pacingTracker.onDiscontinuity()
+                        instrumentation.cpuTracker.recordInvalidFrame()
+                        instrumentation.pacingTracker.onDiscontinuity()
                     }
                     handleSwapFailure(swap)
                 }
             }
         } catch (t: Throwable) {
             if (advanceTime && gateOpen) {
-                cpuStatsTracker.recordInvalidFrame()
-                pacingTracker.onDiscontinuity()
+                instrumentation.cpuTracker.recordInvalidFrame()
+                instrumentation.pacingTracker.onDiscontinuity()
             }
             handleUnexpectedError("renderAndSwap", t)
             return false
@@ -701,31 +833,31 @@ class RenderThread(
         framesRendered++
 
         if (isValidSustainedCandidate) {
-            val wasWarmupComplete = cpuStatsTracker.isWarmupComplete
-            val accepted = cpuStatsTracker.recordValidFrame(
+            val wasWarmupComplete = instrumentation.cpuTracker.isWarmupComplete
+            val accepted = instrumentation.cpuTracker.recordValidFrame(
                 cpuWorkNanos = cpuWorkNanos,
                 totalFrameNanos = totalFrameNanos,
                 frameTimestampNanos = endNanos,
             )
             if (accepted) {
-                pacingTracker.recordPresentedFrame(
+                instrumentation.pacingTracker.recordPresentedFrame(
                     timestampNanos = endNanos,
                     swapDurationNanos = swapDurationNanos,
                     includeInSustainedWindow = wasWarmupComplete,
                 )
             } else {
-                pacingTracker.onDiscontinuity()
+                instrumentation.pacingTracker.onDiscontinuity()
             }
         } else if (isVsyncFrame) {
-            cpuStatsTracker.recordInvalidFrame()
-            pacingTracker.onDiscontinuity()
+            instrumentation.cpuTracker.recordInvalidFrame()
+            instrumentation.pacingTracker.onDiscontinuity()
         }
 
         if (!renderer.isSafeMode && watchdog.recordPresentedFrame(currentConfig.effectiveTier)) {
             renderer.enterSafeMode()
             renderState = RenderState.SAFE_MODE
             lastErrorMessage = "TOO_HEAVY"
-            resetPerformanceStats()
+            instrumentation.onInvalidatingStateTransition()
             publishStats()
         }
 
@@ -745,6 +877,7 @@ class RenderThread(
     private fun handleSwapFailure(result: SwapResult): Boolean {
         return when (result) {
             SwapResult.SURFACE_LOST -> {
+                instrumentation.pacingTracker.onDiscontinuity()
                 val surface = attachedSurface
                 if (surface != null && surface.isValid) {
                     eglCore.createWindowSurface(surface)
@@ -756,15 +889,18 @@ class RenderThread(
                 recoverFromContextLoss()
                 false
             }
-            SwapResult.ERROR, SwapResult.OK -> false
+            SwapResult.ERROR -> {
+                instrumentation.pacingTracker.onDiscontinuity()
+                false
+            }
+            SwapResult.OK -> false
         }
     }
 
     private fun recoverFromContextLoss() {
         val withinBudget = recoveryTracker.recordRebuildAndShouldRetry()
         val pkgToRestore = loadedPackage
-        cpuStatsTracker.reset()
-        pacingTracker.reset()
+        instrumentation.onInvalidatingStateTransition()
         renderer.release(contextLost = true)
         eglCore.release()
         loadedPackage = null
@@ -817,6 +953,7 @@ class RenderThread(
             renderState = RenderState.FAILED
             lastErrorMessage = t.message ?: t::class.java.simpleName
         }
+        instrumentation.onInvalidatingStateTransition()
         publishStats()
     }
 
@@ -834,43 +971,6 @@ class RenderThread(
         }
     }
 
-    private fun updateVsyncEstimate(frameTimeNanos: Long) {
-        if (lastVsyncNanos != 0L) {
-            val delta = frameTimeNanos - lastVsyncNanos
-            if (delta in MIN_VSYNC_DELTA_NANOS..MAX_VSYNC_DELTA_NANOS) {
-                vsyncDeltas[vsyncDeltaIndex] = delta
-                vsyncDeltaIndex = (vsyncDeltaIndex + 1) % VSYNC_SAMPLE_WINDOW
-                if (vsyncDeltaCount < VSYNC_SAMPLE_WINDOW) {
-                    vsyncDeltaCount++
-                }
-                if (vsyncDeltaCount == INITIAL_VSYNC_LOCK_SAMPLES ||
-                    (vsyncDeltaCount == VSYNC_SAMPLE_WINDOW && vsyncDeltaIndex == 0)
-                ) {
-                    val count = vsyncDeltaCount
-                    for (i in 0 until count) {
-                        vsyncScratch[i] = vsyncDeltas[i]
-                    }
-                    vsyncScratch.sort(0, count)
-                    val median = vsyncScratch[count / 2]
-                    val measuredHz = (1_000_000_000.0 / median.toDouble()).toFloat()
-                    if (abs(measuredHz - displayHz) > LTPO_RECOMPUTE_THRESHOLD_HZ) {
-                        displayHz = measuredHz
-                        vsyncPeriodNanos = median
-                        updatePacingForTier(currentConfig.effectiveTier)
-                        applySurfaceFrameRateHint(attachedSurface, effectiveFps)
-                    }
-                }
-            }
-        }
-        lastVsyncNanos = frameTimeNanos
-    }
-
-    private fun updatePacingForTier(tier: TierProfile) {
-        effectiveFps = TierProfile.effectiveFps(displayHz, tier.fpsCap)
-        targetIntervalNanos = (1_000_000_000.0 / effectiveFps.toDouble()).toLong().coerceAtLeast(1L)
-        pacingTracker.setTargetFps(effectiveFps.toDouble())
-    }
-
     private fun applySurfaceFrameRateHint(surface: Surface?, fps: Float) {
         if (surface == null || !surface.isValid) return
         try {
@@ -881,8 +981,8 @@ class RenderThread(
     }
 
     private fun publishStats() {
-        val cpuSnap = cpuStatsTracker.snapshot()
-        val pacingSnap = pacingTracker.snapshot(
+        val cpuSnap = instrumentation.cpuTracker.snapshot()
+        val pacingSnap = instrumentation.pacingTracker.snapshot(
             isSustainedReady = cpuSnap.phase == MeasurementPhase.SUSTAINED_MEASUREMENT,
         )
         val gpuSnap = renderer.gpuTimingSnapshot()
@@ -890,6 +990,7 @@ class RenderThread(
             fps = measuredFps,
             frameMs = smoothedFrameMs,
             tier = currentConfig.effectiveTier,
+            governorReason = currentConfig.governorReason,
             hdrFormat = renderer.activeHdrFormat,
             state = renderState,
             sceneWidth = renderer.sceneWidth,
@@ -909,6 +1010,9 @@ class RenderThread(
             pacingStats = pacingSnap,
         )
     }
+
+    private fun isBloomActive(post: PostSpec): Boolean =
+        post.bloom.enabled && post.bloom.intensity > 0f
 
     private class DrawBlockingRequest {
         val latch = CountDownLatch(1)
@@ -937,12 +1041,8 @@ class RenderThread(
         private const val MSG_DETACH_SURFACE = 8
         private const val MSG_TRIM_MEMORY = 9
         private const val MSG_RELEASE = 10
+        private const val MSG_DISPLAY_REFRESH_CHANGED = 11
 
-        private const val VSYNC_SAMPLE_WINDOW = 30
-        private const val INITIAL_VSYNC_LOCK_SAMPLES = 5
-        private const val MIN_VSYNC_DELTA_NANOS = 2_000_000L
-        private const val MAX_VSYNC_DELTA_NANOS = 100_000_000L
-        private const val LTPO_RECOMPUTE_THRESHOLD_HZ = 1.5f
         private const val STATS_PUBLISH_INTERVAL_NANOS = 500_000_000L
         private const val INITIAL_COLOR_SAMPLE_DELAY_FRAMES = 1
         private const val COLOR_SAMPLE_THROTTLE_NANOS = 1_000_000_000L

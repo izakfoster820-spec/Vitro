@@ -86,6 +86,12 @@ class SystemSignals(
         DisplayRotation.fromSurfaceRotation(rotation)
     }.getOrDefault(DisplayRotation.ROTATION_0)
 
+    /** Creates a lifecycle-safe physical display refresh-rate source backed by [DisplayManager]. */
+    fun createDisplayRefreshRateSource(
+        displayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY },
+    ): com.izakfoster.vitro.gl.DisplayRefreshRateSource =
+        com.izakfoster.vitro.gl.AndroidDisplayRefreshRateSource(displayManager, displayIdProvider)
+
     override fun close() {
         val unregisterScreen: Boolean
         synchronized(lock) {

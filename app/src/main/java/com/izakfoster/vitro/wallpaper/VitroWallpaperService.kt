@@ -76,6 +76,18 @@ class VitroWallpaperService : WallpaperService() {
             notifyColorsChangedCallback = { notifyColorsChanged() },
             keyguardLockedProvider = { systemSignals?.isKeyguardLocked() ?: false },
             displayRotationProvider = { systemSignals?.currentDisplayRotation() ?: DisplayRotation.ROTATION_0 },
+            displayRefreshRateSource = run {
+                val displayIdProvider = {
+                    runCatching {
+                        displayContext?.display?.displayId ?: android.view.Display.DEFAULT_DISPLAY
+                    }.getOrDefault(android.view.Display.DEFAULT_DISPLAY)
+                }
+                systemSignals?.createDisplayRefreshRateSource(displayIdProvider)
+                    ?: com.izakfoster.vitro.gl.AndroidDisplayRefreshRateSource.fromContext(
+                        this@VitroWallpaperService,
+                        displayIdProvider,
+                    )
+            },
         )
 
         override fun onCreate(surfaceHolder: SurfaceHolder?) {

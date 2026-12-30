@@ -37,9 +37,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.izakfoster.vitro.gl.CpuFrameStatsSnapshot
+import com.izakfoster.vitro.gl.FramePacingSnapshot
 import com.izakfoster.vitro.gl.FrameStats
 import com.izakfoster.vitro.gl.GpuPassState
 import com.izakfoster.vitro.gl.GpuPassStats
+import com.izakfoster.vitro.gl.GpuPassTimer
 import com.izakfoster.vitro.gl.MeasurementPhase
 import com.izakfoster.vitro.gl.TierProfile
 import com.izakfoster.vitro.signals.ThermalStatus
@@ -86,14 +89,9 @@ fun DiagnosticsOverlay(
         }
     }
 
-    val tierText = remember(effectiveTier, governorReason) {
-        val base = when (effectiveTier) {
-            TierProfile.BATTERY -> "Battery"
-            TierProfile.BALANCED -> "Balanced"
-            TierProfile.ULTRA -> "Ultra"
-        }
-        if (governorReason.isNullOrBlank()) base else "$base ($governorReason)"
-    }
+    val snapshotGovernorReason = sampled.governorReason
+        ?: governorReason.takeIf { sampled.tier == effectiveTier }
+    val tierText = formatTierSummary(sampled.tier, snapshotGovernorReason)
     val sceneText = if (sampled.sceneWidth > 0 && sampled.sceneHeight > 0) {
         "${sampled.sceneWidth}×${sampled.sceneHeight}"
     } else {
@@ -126,8 +124,7 @@ fun DiagnosticsOverlay(
     } else {
         "N/A"
     }
-    val emaText = cpu.emaFrameAndSwapMs?.let { String.format(Locale.US, "%.2f ms", it) }
-        ?: if (sampled.framesRendered > 0L) String.format(Locale.US, "%.2f ms", sampled.frameMs) else "N/A"
+    val emaText = formatCpuFrameAndSwapEma(cpu)
 
     val gpuExtText = when {
         gpu.supported -> "Available (${gpu.counterBits}b)"
@@ -137,6 +134,7 @@ fun DiagnosticsOverlay(
     val gpuCountersText = "disj ${gpu.disjointEventsCount}(${gpu.totalDisjointInvalidatedCount}) · " +
         "skip ${gpu.totalSkippedRingFullCount} · inv ${gpu.totalInvalidResultCount}"
 
+    val displayText = formatDisplayRefreshRate(pacing)
     val targetText = String.format(
         Locale.US,
         "%.1f fps (%.1f ms)",
@@ -166,7 +164,7 @@ fun DiagnosticsOverlay(
             .padding(horizontal = 11.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        // Header row with Preview FPS + Copy Log button (runs on UI thread using sampled snapshot).
+        // Header row with Preview FPS + Copy Log button (uses latest immutable FrameStats snapshot).
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -190,10 +188,9 @@ fun DiagnosticsOverlay(
             CopyLogPillButton(
                 copied = copiedFeedback,
                 onClick = {
+                    val latestStats = statsFlow.value
                     val snapshotText = DiagnosticsLogFormatter.formatJson(
-                        stats = sampled,
-                        effectiveTier = effectiveTier,
-                        governorReason = governorReason,
+                        stats = latestStats,
                         thermalStatus = thermalStatus,
                         deviceInfo = DiagnosticsDeviceInfo.fromAndroidBuild(),
                     )
@@ -220,9 +217,9 @@ fun DiagnosticsOverlay(
         SectionHeader("GPU")
         DiagRow(label = "Timer ext", value = gpuExtText)
         if (gpu.supported) {
-            DiagRow(label = "Scene p50/p95", value = formatGpuPass(gpu.scene))
-            DiagRow(label = "Bloom p50/p95", value = formatGpuPass(gpu.bloom))
-            DiagRow(label = "Comp p50/p95", value = formatGpuPass(gpu.composite))
+            DiagRow(label = "Scene p50/p95", value = formatGpuPass(gpu.scene, gpu.minSustainedSamples))
+            DiagRow(label = "Bloom p50/p95", value = formatGpuPass(gpu.bloom, gpu.minSustainedSamples))
+            DiagRow(label = "Comp p50/p95", value = formatGpuPass(gpu.composite, gpu.minSustainedSamples))
             DiagRow(label = "Queries", value = gpuCountersText)
         } else {
             DiagRow(label = "Passes", value = "N/A")
@@ -236,8 +233,9 @@ fun DiagnosticsOverlay(
         SectionDivider()
         SectionHeader("Frame Pacing")
         DiagRow(label = "Source", value = pacing.source.label)
-        DiagRow(label = "Interval p50/95", value = intervalText)
+        DiagRow(label = "Display", value = displayText)
         DiagRow(label = "Target", value = targetText)
+        DiagRow(label = "Interval p50/95", value = intervalText)
         DiagRow(label = "Swap p50/p95", value = swapText)
         DiagRow(label = "Delayed est.", value = delayedText)
 
@@ -327,6 +325,24 @@ private fun DiagRow(
     }
 }
 
+internal fun formatTierSummary(tier: TierProfile, governorReason: String?): String {
+    val base = when (tier) {
+        TierProfile.BATTERY -> "Battery"
+        TierProfile.BALANCED -> "Balanced"
+        TierProfile.ULTRA -> "Ultra"
+    }
+    return if (governorReason.isNullOrBlank()) base else "$base ($governorReason)"
+}
+
+internal fun formatCpuFrameAndSwapEma(cpu: CpuFrameStatsSnapshot): String {
+    return cpu.emaFrameAndSwapMs?.let { String.format(Locale.US, "%.2f ms", it) } ?: "N/A"
+}
+
+internal fun formatDisplayRefreshRate(pacing: FramePacingSnapshot): String {
+    val base = String.format(Locale.US, "%.1f Hz", pacing.displayRefreshRateHz)
+    return if (pacing.displayRefreshRateFallback) "$base (fallback)" else base
+}
+
 private fun formatPairMs(p50: Double?, p95: Double?): String {
     return if (p50 != null && p95 != null) {
         String.format(Locale.US, "%.2f / %.2f ms", p50, p95)
@@ -335,9 +351,13 @@ private fun formatPairMs(p50: Double?, p95: Double?): String {
     }
 }
 
-private fun formatGpuPass(stats: GpuPassStats): String = when (stats.state) {
+internal fun formatGpuPass(
+    stats: GpuPassStats,
+    minSustainedSamples: Int = GpuPassTimer.DEFAULT_MIN_SUSTAINED_SAMPLES,
+): String = when (stats.state) {
     GpuPassState.UNAVAILABLE -> "N/A"
-    GpuPassState.NO_SAMPLES -> "N/A (0)"
+    GpuPassState.NO_SAMPLES -> "N/A (0/$minSustainedSamples)"
+    GpuPassState.INSUFFICIENT_SAMPLES -> "N/A (${stats.sampleCount}/$minSustainedSamples)"
     GpuPassState.SKIPPED -> "Skipped (disabled)"
     GpuPassState.MEASURED -> formatPairMs(stats.p50Ms, stats.p95Ms)
 }
