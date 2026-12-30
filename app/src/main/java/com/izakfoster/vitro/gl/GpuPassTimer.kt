@@ -300,6 +300,7 @@ class GpuPassTimer(
         var state: SlotState = SlotState.IDLE,
         var invalidatedByDisjoint: Boolean = false,
         var recordInStats: Boolean = true,
+        var discarded: Boolean = false,
     )
 
     private class PassRing(
@@ -334,6 +335,7 @@ class GpuPassTimer(
             warmupInvalidResultCount = 0L
             for (slot in slots) {
                 if (slot.state != SlotState.IDLE) {
+                    slot.discarded = true
                     slot.recordInStats = false
                 }
             }
@@ -358,6 +360,7 @@ class GpuPassTimer(
                 slot.state = SlotState.IDLE
                 slot.invalidatedByDisjoint = false
                 slot.recordInStats = true
+                slot.discarded = false
             }
         }
     }
@@ -415,6 +418,7 @@ class GpuPassTimer(
                 slot.state = SlotState.IDLE
                 slot.invalidatedByDisjoint = false
                 slot.recordInStats = true
+                slot.discarded = false
             }
         }
 
@@ -474,6 +478,13 @@ class GpuPassTimer(
                 ring.availableThisPoll[i] = false
                 val slot = ring.slots[i]
                 if (slot.state != SlotState.IN_FLIGHT) continue
+
+                if (slot.discarded) {
+                    slot.state = SlotState.IDLE
+                    slot.invalidatedByDisjoint = false
+                    slot.discarded = false
+                    continue
+                }
 
                 if (slot.invalidatedByDisjoint) {
                     if (slot.recordInStats) {
@@ -546,6 +557,7 @@ class GpuPassTimer(
         slot.state = SlotState.ACTIVE
         slot.invalidatedByDisjoint = false
         slot.recordInStats = recordInStats
+        slot.discarded = false
         activePass = pass
         activeSlot = slot
         return true
@@ -573,13 +585,19 @@ class GpuPassTimer(
 
     /**
      * Records that [pass] was intentionally skipped because the feature is disabled (e.g. Bloom off).
-     * Clears any prior measured samples for [pass] so stale percentiles are never exported alongside
-     * [GpuPassState.SKIPPED], and never inserts a synthetic `0.0 ms` sample.
+     * Clears any prior measured samples for [pass] and discards any non-idle slots so stale queries
+     * cannot retire into a future sustained window, and never inserts a synthetic `0.0 ms` sample.
      */
     fun recordPassSkipped(pass: GpuPass, recordInStats: Boolean = true) {
         val ring = ringFor(pass)
         ring.lastFrameSkippedDisabled = true
         ring.window.clear()
+        for (slot in ring.slots) {
+            if (slot.state != SlotState.IDLE) {
+                slot.discarded = true
+                slot.recordInStats = false
+            }
+        }
         if (recordInStats) {
             ring.skippedDisabledFrames++
         } else {
@@ -776,25 +794,35 @@ class GpuPassTimer(
             }
             is DisjointResult.Ok -> {
                 if (check.disjoint) {
+                    var hasSustainedInFlight = false
+                    var hasWarmupInFlight = false
+                    for (ring in passRings) {
+                        for (slot in ring.slots) {
+                            if (slot.state == SlotState.IN_FLIGHT || slot.state == SlotState.ACTIVE) {
+                                if (!slot.discarded && !slot.invalidatedByDisjoint) {
+                                    if (slot.recordInStats) {
+                                        hasSustainedInFlight = true
+                                    } else {
+                                        hasWarmupInFlight = true
+                                    }
+                                }
+                                slot.invalidatedByDisjoint = true
+                            }
+                        }
+                    }
                     lifetimeDisjointEventsCount++
-                    if (isSustainedPhase) {
+                    val attributeToSustained = when {
+                        hasSustainedInFlight -> true
+                        hasWarmupInFlight -> false
+                        else -> isSustainedPhase
+                    }
+                    if (attributeToSustained) {
                         disjointEventsCount++
                     } else {
                         warmupDisjointEventsCount++
                     }
-                    markAllInFlightDisjoint()
                 }
                 true
-            }
-        }
-    }
-
-    private fun markAllInFlightDisjoint() {
-        for (ring in passRings) {
-            for (slot in ring.slots) {
-                if (slot.state == SlotState.IN_FLIGHT || slot.state == SlotState.ACTIVE) {
-                    slot.invalidatedByDisjoint = true
-                }
             }
         }
     }

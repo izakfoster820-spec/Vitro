@@ -271,6 +271,12 @@ class RenderThread(
         handler.sendMessage(handler.obtainMessage(MSG_DISPLAY_REFRESH_CHANGED, refreshRateHz))
     }
 
+    fun refreshDisplayRefreshRate() {
+        if (isReleased.get()) return
+        handler.removeMessages(MSG_REFRESH_DISPLAY_RATE)
+        handler.sendEmptyMessage(MSG_REFRESH_DISPLAY_RATE)
+    }
+
     fun trimMemory() {
         if (isReleased.get()) return
         handler.sendEmptyMessage(MSG_TRIM_MEMORY)
@@ -381,6 +387,14 @@ class RenderThread(
                     reportedHz = msg.obj as? Float,
                     isExplicitOverride = true,
                 )
+                MSG_REFRESH_DISPLAY_RATE -> {
+                    if (!hasExplicitDisplayHzOverride && displayRefreshRateSource != null) {
+                        handleDisplayRefreshChanged(
+                            reportedHz = displayRefreshRateSource.currentRefreshRateHz(),
+                            isExplicitOverride = false,
+                        )
+                    }
+                }
             }
         } catch (t: Throwable) {
             handleUnexpectedError("msg=${msg.what}", t)
@@ -1042,6 +1056,7 @@ class RenderThread(
         private const val MSG_TRIM_MEMORY = 9
         private const val MSG_RELEASE = 10
         private const val MSG_DISPLAY_REFRESH_CHANGED = 11
+        private const val MSG_REFRESH_DISPLAY_RATE = 12
 
         private const val STATS_PUBLISH_INTERVAL_NANOS = 500_000_000L
         private const val INITIAL_COLOR_SAMPLE_DELAY_FRAMES = 1

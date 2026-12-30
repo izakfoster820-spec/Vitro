@@ -691,5 +691,172 @@ class GpuPassTimerTest {
         assertEquals(0L, afterReset.totalWarmupSkippedRingFullCount)
         assertEquals(1L, afterReset.lifetimeDisjointEventsCount)
     }
+
+    @Test
+    fun skippedBloomDiscardsPreSkipInFlightQuerySoItCannotContaminateReEnabledWindow() {
+        val backend = FakeGpuTimerBackend()
+        val timer = GpuPassTimer(backend = backend, slotsPerPass = 4)
+        timer.init(supportedCaps())
+
+        // 1. Issue an in-flight Bloom query with an outlier duration before skipping.
+        assertTrue(timer.beginPass(GpuPass.BLOOM, recordInStats = true))
+        timer.endPass(GpuPass.BLOOM)
+        val staleId = backend.begunIds.last()
+        backend.durationNanosById[staleId] = 99_000_000L
+
+        // 2. Skip the Bloom pass while the pre-skip query is still in flight.
+        timer.recordPassSkipped(GpuPass.BLOOM, recordInStats = true)
+        assertEquals(GpuPassState.SKIPPED, timer.snapshot().bloom.state)
+
+        // 3. Re-enable Bloom with a fresh query.
+        assertTrue(timer.beginPass(GpuPass.BLOOM, recordInStats = true))
+        timer.endPass(GpuPass.BLOOM)
+        val freshId = backend.begunIds.last()
+        backend.durationNanosById[freshId] = 1_500_000L
+
+        // 4. Retire the old pre-skip query (with a disjoint event firing concurrently):
+        // it must be silently freed without reading GL_QUERY_RESULT or polluting windows/counters.
+        backend.availabilityById[staleId] = true
+        backend.disjointQueue.addLast(true)
+        timer.pollCompletedQueries(isSustainedPhase = true)
+
+        assertFalse("Discarded pre-skip query must not be read via GL_QUERY_RESULT", staleId in backend.resultReads)
+        val afterStaleRetire = timer.snapshot()
+        assertEquals(0, afterStaleRetire.bloom.sampleCount)
+        assertEquals(0L, afterStaleRetire.bloom.invalidResultCount)
+        assertEquals(0L, afterStaleRetire.bloom.warmupInvalidResultCount)
+        assertEquals(0L, afterStaleRetire.bloom.disjointInvalidatedCount)
+        assertEquals(0L, afterStaleRetire.bloom.warmupDisjointInvalidatedCount)
+        assertEquals(1L, afterStaleRetire.bloom.skippedDisabledFrames)
+
+        // Now retire the fresh query (invalidated by the disjoint that fired while it was active).
+        backend.availabilityById[freshId] = true
+        timer.pollCompletedQueries(isSustainedPhase = true)
+        assertEquals(1L, timer.snapshot().bloom.disjointInvalidatedCount)
+        assertEquals(0, timer.snapshot().bloom.sampleCount)
+
+        // 5. Repeat with a clean pre-skip query (no disjoint) to verify normal post-skip recovery.
+        assertTrue(timer.beginPass(GpuPass.BLOOM, recordInStats = true))
+        timer.endPass(GpuPass.BLOOM)
+        val staleCleanId = backend.begunIds.last()
+        backend.durationNanosById[staleCleanId] = 88_000_000L
+
+        timer.recordPassSkipped(GpuPass.BLOOM, recordInStats = true)
+
+        assertTrue(timer.beginPass(GpuPass.BLOOM, recordInStats = true))
+        timer.endPass(GpuPass.BLOOM)
+        val firstValidAfterSkip = backend.begunIds.last()
+        backend.durationNanosById[firstValidAfterSkip] = 1_500_000L
+
+        backend.availabilityById[staleCleanId] = true
+        timer.pollCompletedQueries(isSustainedPhase = true)
+        assertFalse(staleCleanId in backend.resultReads)
+        assertEquals(0, timer.snapshot().bloom.sampleCount)
+
+        backend.availabilityById[firstValidAfterSkip] = true
+        timer.pollCompletedQueries(isSustainedPhase = true)
+        assertEquals(1, timer.snapshot().bloom.sampleCount)
+
+        // 6. Complete 19 more valid 1.5 ms samples -> MEASURED with p50/p95 == 1.5 ms (zero contamination).
+        repeat(GpuPassTimer.DEFAULT_MIN_SUSTAINED_SAMPLES - 1) {
+            completePassSample(timer, backend, GpuPass.BLOOM, durationNanos = 1_500_000L)
+        }
+        val measured = timer.snapshot().bloom
+        assertEquals(GpuPassState.MEASURED, measured.state)
+        assertEquals(20, measured.sampleCount)
+        assertEquals(1.5, measured.p50Ms!!, 1e-6)
+        assertEquals(1.5, measured.p95Ms!!, 1e-6)
+    }
+
+    @Test
+    fun warmupOnlyDisjointOnFirstSustainedPollAttributesToWarmupPopulation() {
+        val backend = FakeGpuTimerBackend()
+        val timer = GpuPassTimer(backend = backend, slotsPerPass = 4)
+        timer.init(supportedCaps())
+
+        assertTrue(timer.beginPass(GpuPass.SCENE, recordInStats = false))
+        timer.endPass(GpuPass.SCENE)
+        val sceneId = backend.begunIds.last()
+        assertTrue(timer.beginPass(GpuPass.COMPOSITE, recordInStats = false))
+        timer.endPass(GpuPass.COMPOSITE)
+        val compId = backend.begunIds.last()
+
+        backend.availabilityById[sceneId] = true
+        backend.availabilityById[compId] = true
+        backend.disjointQueue.addLast(true)
+
+        // First sustained poll cycle (e.g., frame 61) while only warm-up queries are in flight.
+        timer.pollCompletedQueries(isSustainedPhase = true)
+
+        val snap = timer.snapshot()
+        assertEquals(1L, snap.lifetimeDisjointEventsCount)
+        assertEquals(1L, snap.warmupDisjointEventsCount)
+        assertEquals(0L, snap.disjointEventsCount)
+        assertEquals(2L, snap.totalWarmupDisjointInvalidatedCount)
+        assertEquals(0L, snap.totalDisjointInvalidatedCount)
+        assertTrue(backend.resultReads.isEmpty())
+    }
+
+    @Test
+    fun sustainedOnlyDisjointAttributesToSustainedPopulation() {
+        val backend = FakeGpuTimerBackend()
+        val timer = GpuPassTimer(backend = backend, slotsPerPass = 4)
+        timer.init(supportedCaps())
+
+        assertTrue(timer.beginPass(GpuPass.SCENE, recordInStats = true))
+        timer.endPass(GpuPass.SCENE)
+        val sceneId = backend.begunIds.last()
+        assertTrue(timer.beginPass(GpuPass.BLOOM, recordInStats = true))
+        timer.endPass(GpuPass.BLOOM)
+        val bloomId = backend.begunIds.last()
+
+        backend.availabilityById[sceneId] = true
+        backend.availabilityById[bloomId] = true
+        backend.disjointQueue.addLast(true)
+        timer.pollCompletedQueries(isSustainedPhase = true)
+
+        val snap = timer.snapshot()
+        assertEquals(1L, snap.lifetimeDisjointEventsCount)
+        assertEquals(1L, snap.disjointEventsCount)
+        assertEquals(0L, snap.warmupDisjointEventsCount)
+        assertEquals(2L, snap.totalDisjointInvalidatedCount)
+        assertEquals(0L, snap.totalWarmupDisjointInvalidatedCount)
+        assertTrue(backend.resultReads.isEmpty())
+    }
+
+    @Test
+    fun mixedWarmupAndSustainedDisjointCountsOneEventAndSeparatesInvalidatedSlots() {
+        val backend = FakeGpuTimerBackend()
+        val timer = GpuPassTimer(backend = backend, slotsPerPass = 4)
+        timer.init(supportedCaps())
+
+        assertTrue(timer.beginPass(GpuPass.SCENE, recordInStats = false))
+        timer.endPass(GpuPass.SCENE)
+        val warmupSceneId = backend.begunIds.last()
+
+        assertTrue(timer.beginPass(GpuPass.BLOOM, recordInStats = true))
+        timer.endPass(GpuPass.BLOOM)
+        val sustainedBloomId = backend.begunIds.last()
+
+        assertTrue(timer.beginPass(GpuPass.COMPOSITE, recordInStats = true))
+        timer.endPass(GpuPass.COMPOSITE)
+        val sustainedCompId = backend.begunIds.last()
+
+        backend.availabilityById[warmupSceneId] = true
+        backend.availabilityById[sustainedBloomId] = true
+        backend.availabilityById[sustainedCompId] = true
+        backend.disjointQueue.addLast(true)
+        timer.pollCompletedQueries(isSustainedPhase = true)
+
+        val snap = timer.snapshot()
+        // Single physical event counted once (attributed to sustained since sustained slots were affected).
+        assertEquals(1L, snap.lifetimeDisjointEventsCount)
+        assertEquals(1L, snap.disjointEventsCount)
+        assertEquals(0L, snap.warmupDisjointEventsCount)
+        // Invalidated query-slot counts match each affected population exactly.
+        assertEquals(1L, snap.totalWarmupDisjointInvalidatedCount)
+        assertEquals(2L, snap.totalDisjointInvalidatedCount)
+        assertTrue(backend.resultReads.isEmpty())
+    }
 }
 

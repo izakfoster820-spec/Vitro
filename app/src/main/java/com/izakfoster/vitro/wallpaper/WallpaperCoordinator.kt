@@ -102,6 +102,7 @@ data class ResolvedWallpaperTarget(
         paramValues = paramValues,
         postOverride = postOverride,
         effectiveTier = effectiveTierForEngine(baseTier, isPreview),
+        governorReason = governorReason,
         configRevision = dispatchSeq,
     )
 }

@@ -102,6 +102,7 @@ class StudioViewModelTest {
         packageId: String = "valid-full",
         presetId: String? = null,
         isActiveWallpaper: () -> Boolean = { true },
+        onDisplayIdChanged: (Int) -> Unit = {},
     ): StudioViewModel {
         return StudioViewModel(
             packageId = packageId,
@@ -115,6 +116,7 @@ class StudioViewModelTest {
             motionController = motion,
             powerObserver = power,
             isVitroActiveWallpaper = isActiveWallpaper,
+            onDisplayIdChanged = onDisplayIdChanged,
             clock = fakeClock,
             ioDispatcher = testDispatcher,
         )
@@ -411,6 +413,59 @@ class StudioViewModelTest {
         assertEquals(2, vm.uiState.value.userPresets.size)
         assertEquals("Warm Horizon 2", vm.uiState.value.userPresets.first().name)
         assertEquals(vm.uiState.value.userPresets.first().id, vm.uiState.value.selectedUserPresetId)
+    }
+
+    @Test
+    fun onDisplayChangedDelegatesToDisplayIdCallback() = runTest(testDispatcher) {
+        val observedDisplayIds = mutableListOf<Int>()
+        val vm = createViewModel(onDisplayIdChanged = observedDisplayIds::add)
+        advanceUntilIdle()
+
+        vm.onDisplayChanged(0)
+        vm.onDisplayChanged(2)
+        assertEquals(listOf(0, 2), observedDisplayIds)
+    }
+
+    @Test
+    fun sameTierGovernorReasonChangesPushMatchingRenderConfig() = runTest(testDispatcher) {
+        settingsStore.write(
+            VitroSettings(
+                tier = TierProfile.BATTERY,
+                autoBattery = true,
+                gyroSensitivity = 0f,
+                launcherScroll = true,
+            ),
+            notify = false,
+        )
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        assertEquals(TierProfile.BATTERY, vm.uiState.value.effectiveTier)
+        assertNull(vm.uiState.value.governorReason)
+        assertEquals(TierProfile.BATTERY, renderer.appliedConfigs.last().effectiveTier)
+        assertNull(renderer.appliedConfigs.last().governorReason)
+
+        // Manual BATTERY -> thermal-clamped BATTERY (tier unchanged, reason null -> "Thermal").
+        power.emit(PowerSnapshot(batteryPercent = 80, thermalLevel = ThermalLevel.SEVERE))
+        advanceUntilIdle()
+        assertEquals(TierProfile.BATTERY, vm.uiState.value.effectiveTier)
+        assertEquals(PowerGovernor.REASON_THERMAL, vm.uiState.value.governorReason)
+        assertEquals(TierProfile.BATTERY, renderer.appliedConfigs.last().effectiveTier)
+        assertEquals(PowerGovernor.REASON_THERMAL, renderer.appliedConfigs.last().governorReason)
+
+        // Thermal -> Power saver while remaining on BATTERY.
+        power.emit(PowerSnapshot(batteryPercent = 80, isPowerSaveMode = true, thermalLevel = ThermalLevel.NONE))
+        advanceUntilIdle()
+        assertEquals(TierProfile.BATTERY, vm.uiState.value.effectiveTier)
+        assertEquals(PowerGovernor.REASON_POWER_SAVER, vm.uiState.value.governorReason)
+        assertEquals(PowerGovernor.REASON_POWER_SAVER, renderer.appliedConfigs.last().governorReason)
+
+        // Clear governor reason back to null while remaining on BATTERY.
+        power.emit(PowerSnapshot(batteryPercent = 80, isPowerSaveMode = false, thermalLevel = ThermalLevel.NONE))
+        advanceUntilIdle()
+        assertEquals(TierProfile.BATTERY, vm.uiState.value.effectiveTier)
+        assertNull(vm.uiState.value.governorReason)
+        assertNull(renderer.appliedConfigs.last().governorReason)
     }
 
     private class FakeClock(var nowNanos: Long = 1_000_000_000L) : Clock {

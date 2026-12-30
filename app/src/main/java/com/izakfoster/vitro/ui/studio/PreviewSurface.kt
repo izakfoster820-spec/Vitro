@@ -2,7 +2,10 @@ package com.izakfoster.vitro.ui.studio
 
 import androidx.compose.foundation.AndroidExternalSurface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.LifecycleResumeEffect
 
 /**
@@ -18,7 +21,11 @@ fun PreviewSurface(
     renderer: StudioRenderer,
     onResumeChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onDisplayChanged: ((Int) -> Unit)? = null,
 ) {
+    val view = LocalView.current
+    val currentOnDisplayChanged by rememberUpdatedState(onDisplayChanged)
+
     LifecycleResumeEffect(onResumeChanged) {
         onResumeChanged(true)
         onPauseOrDispose {
@@ -31,6 +38,10 @@ fun PreviewSurface(
         isOpaque = true,
     ) {
         onSurface { surface, width, height ->
+            val displayId = runCatching { view.display?.displayId }.getOrNull()
+            if (displayId != null) {
+                currentOnDisplayChanged?.invoke(displayId)
+            }
             renderer.attachSurface(surface, width, height)
             surface.onChanged { newWidth, newHeight ->
                 renderer.resize(newWidth, newHeight)

@@ -306,5 +306,32 @@ class DiagnosticsLogFormatterTest {
         assertEquals(8, warmup["invalidResultCount"]!!.jsonPrimitive.int)
         assertEquals(11, warmup["bloomSkippedDisabledFrames"]!!.jsonPrimitive.int)
     }
+
+    @Test
+    fun hudTierSummaryUsesSampledSnapshotOnlyWhenGovernorReasonChangesAtSameTier() {
+        val manualBattery = FrameStats(
+            tier = TierProfile.BATTERY,
+            governorReason = null,
+            sceneWidth = 594,
+            sceneHeight = 1320,
+        )
+        val thermalBattery = manualBattery.copy(governorReason = "Thermal")
+
+        // HUD helper takes only the sampled FrameStats snapshot (no live governorReason input).
+        assertEquals("Battery", formatSnapshotTierSummary(manualBattery))
+        assertEquals("Battery (Thermal)", formatSnapshotTierSummary(thermalBattery))
+
+        val manualJson = Json.parseToJsonElement(
+            DiagnosticsLogFormatter.formatJson(manualBattery, ThermalStatus.NONE, DiagnosticsDeviceInfo("Pixel", "15", 35)),
+        ).jsonObject["session"]!!.jsonObject
+        val thermalJson = Json.parseToJsonElement(
+            DiagnosticsLogFormatter.formatJson(thermalBattery, ThermalStatus.SEVERE, DiagnosticsDeviceInfo("Pixel", "15", 35)),
+        ).jsonObject["session"]!!.jsonObject
+
+        assertEquals("BATTERY", manualJson["activeTier"]!!.jsonPrimitive.content)
+        assertEquals(JsonNull, manualJson["governorReason"])
+        assertEquals("BATTERY", thermalJson["activeTier"]!!.jsonPrimitive.content)
+        assertEquals("Thermal", thermalJson["governorReason"]!!.jsonPrimitive.content)
+    }
 }
 

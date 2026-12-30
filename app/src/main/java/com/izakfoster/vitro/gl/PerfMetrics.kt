@@ -510,6 +510,9 @@ internal class RenderInstrumentationSession(
     var vsyncPeriodNanos: Long = nanosForRate(FALLBACK_DISPLAY_HZ)
         private set
 
+    var activeTier: TierProfile? = TierProfile.BALANCED
+        private set
+
     var fpsCap: Int = TierProfile.BALANCED.fpsCap
         private set
 
@@ -566,6 +569,7 @@ internal class RenderInstrumentationSession(
     fun setFpsCap(cap: Int): Boolean {
         val safeCap = cap.coerceAtLeast(1)
         if (safeCap == fpsCap) return false
+        activeTier = null
         fpsCap = safeCap
         effectiveTargetFps = TierProfile.effectiveFps(physicalDisplayHz, fpsCap)
         targetIntervalNanos = nanosForRate(effectiveTargetFps)
@@ -573,7 +577,17 @@ internal class RenderInstrumentationSession(
         return true
     }
 
-    fun setTier(tier: TierProfile): Boolean = setFpsCap(tier.fpsCap)
+    fun setTier(tier: TierProfile): Boolean {
+        val tierChanged = tier != activeTier
+        val capChanged = tier.fpsCap != fpsCap
+        if (!tierChanged && !capChanged) return false
+        activeTier = tier
+        fpsCap = tier.fpsCap
+        effectiveTargetFps = TierProfile.effectiveFps(physicalDisplayHz, fpsCap)
+        targetIntervalNanos = nanosForRate(effectiveTargetFps)
+        resetStats()
+        return true
+    }
 
     /**
      * Pure divisor cadence check against the physical vsync period and target interval.

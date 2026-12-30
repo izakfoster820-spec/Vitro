@@ -479,5 +479,79 @@ class PerfMetricsTest {
         assertNull(session.cpuTracker.snapshot().p50Ms)
         assertEquals(0, session.pacingTracker.snapshot(isSustainedReady = true).intervalSampleCount)
     }
+
+    @Test
+    fun tierIdentityChangeResetsStatsEvenWhenFpsCapIsUnchanged() {
+        var gpuResets = 0
+        val session = RenderInstrumentationSession(
+            cpuTracker = CpuFrameStatsTracker(warmupTarget = 0, windowCapacity = 300, minSustainedSamples = 3),
+            onResetGpuStats = { gpuResets++ },
+        )
+        session.updatePhysicalDisplayHz(60.0f)
+
+        fun seedSustainedFrames(startTs: Long): Long {
+            var ts = startTs
+            repeat(5) {
+                ts += 16_666_667L
+                session.cpuTracker.recordValidFrame(3_000_000L, 16_666_667L, ts)
+                session.pacingTracker.recordPresentedFrame(ts, 12_000_000L, includeInSustainedWindow = true)
+            }
+            return ts
+        }
+
+        // Default tier is BALANCED (fpsCap = 60). Reapplying BALANCED must NOT reset.
+        assertEquals(TierProfile.BALANCED, session.activeTier)
+        var ts = seedSustainedFrames(1_000_000_000L)
+        val resetsAfterBalancedSeed = gpuResets
+        assertFalse(session.setTier(TierProfile.BALANCED))
+        assertEquals(resetsAfterBalancedSeed, gpuResets)
+        assertEquals(5, session.cpuTracker.snapshot().sustainedSampleCount)
+        assertEquals(4, session.pacingTracker.snapshot(isSustainedReady = true).intervalSampleCount)
+
+        // BALANCED -> ULTRA shares fpsCap = 60, yet MUST reset CPU, pacing, and GPU stats.
+        assertTrue(session.setTier(TierProfile.ULTRA))
+        assertEquals(TierProfile.ULTRA, session.activeTier)
+        assertEquals(60, session.fpsCap)
+        assertEquals(60.0f, session.effectiveTargetFps, 1e-4f)
+        assertEquals(resetsAfterBalancedSeed + 1, gpuResets)
+        assertEquals(0, session.cpuTracker.snapshot().sustainedSampleCount)
+        assertNull(session.cpuTracker.snapshot().p50Ms)
+        assertEquals(0, session.pacingTracker.snapshot(isSustainedReady = true).intervalSampleCount)
+        assertEquals(60.0, session.pacingTracker.snapshot(isSustainedReady = true).targetFps, 1e-4)
+
+        // Reapplying ULTRA must NOT reset.
+        ts = seedSustainedFrames(ts)
+        val resetsAfterUltraSeed = gpuResets
+        assertFalse(session.setTier(TierProfile.ULTRA))
+        assertEquals(resetsAfterUltraSeed, gpuResets)
+        assertEquals(5, session.cpuTracker.snapshot().sustainedSampleCount)
+
+        // ULTRA -> BALANCED shares fpsCap = 60, yet MUST reset CPU, pacing, and GPU stats.
+        assertTrue(session.setTier(TierProfile.BALANCED))
+        assertEquals(TierProfile.BALANCED, session.activeTier)
+        assertEquals(60, session.fpsCap)
+        assertEquals(60.0f, session.effectiveTargetFps, 1e-4f)
+        assertEquals(resetsAfterUltraSeed + 1, gpuResets)
+        assertEquals(0, session.cpuTracker.snapshot().sustainedSampleCount)
+        assertNull(session.cpuTracker.snapshot().p50Ms)
+        assertEquals(0, session.pacingTracker.snapshot(isSustainedReady = true).intervalSampleCount)
+
+        // Existing setFpsCap behavior: custom cap clears activeTier and resets only when cap changes.
+        ts = seedSustainedFrames(ts)
+        val resetsBeforeCap = gpuResets
+        assertTrue(session.setFpsCap(120))
+        assertNull(session.activeTier)
+        assertEquals(120, session.fpsCap)
+        assertEquals(resetsBeforeCap + 1, gpuResets)
+        assertFalse(session.setFpsCap(120))
+
+        // Restoring a TierProfile after custom FPS cap resets and rebinds activeTier.
+        seedSustainedFrames(ts)
+        val resetsBeforeRestore = gpuResets
+        assertTrue(session.setTier(TierProfile.BALANCED))
+        assertEquals(TierProfile.BALANCED, session.activeTier)
+        assertEquals(60, session.fpsCap)
+        assertEquals(resetsBeforeRestore + 1, gpuResets)
+    }
 }
 

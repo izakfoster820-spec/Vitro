@@ -58,6 +58,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.Closeable
 import java.math.BigDecimal
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -246,6 +247,7 @@ class StudioViewModel(
     private val powerGovernor: PowerGovernor = PowerGovernor(),
     private val isVitroActiveWallpaper: () -> Boolean,
     private val displayRotationProvider: () -> DisplayRotation = { DisplayRotation.ROTATION_0 },
+    private val onDisplayIdChanged: (Int) -> Unit = {},
     private val clock: Clock = SystemClock,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
@@ -427,6 +429,10 @@ class StudioViewModel(
         }
         previewRenderer.setGate(resumed)
         motionController.setActive(resumed && currentGyroSensitivity > 0f)
+    }
+
+    fun onDisplayChanged(displayId: Int) {
+        onDisplayIdChanged(displayId)
     }
 
     fun onFloatParamChanged(paramId: String, rawValue: Float) {
@@ -952,11 +958,12 @@ class StudioViewModel(
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     val displayManager = appContext.getSystemService(DisplayManager::class.java)
+                    val activeDisplayId = AtomicInteger(initialDisplayId)
                     val renderThread = RenderThread(
                         name = "VitroStudioRender",
                         displayRefreshRateSource = com.izakfoster.vitro.gl.AndroidDisplayRefreshRateSource(
                             displayManager = displayManager,
-                            displayIdProvider = { initialDisplayId },
+                            displayIdProvider = { activeDisplayId.get() },
                         ),
                     )
                     val motionFilter = MotionFilter()
@@ -976,11 +983,16 @@ class StudioViewModel(
                         isVitroActiveWallpaper = isVitroActiveWallpaper,
                         displayRotationProvider = {
                             val rotation = runCatching {
-                                displayManager?.getDisplay(initialDisplayId)?.rotation
+                                displayManager?.getDisplay(activeDisplayId.get())?.rotation
                                     ?: displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
                                     ?: 0
                             }.getOrDefault(0)
                             DisplayRotation.fromSurfaceRotation(rotation)
+                        },
+                        onDisplayIdChanged = { newDisplayId ->
+                            if (activeDisplayId.getAndSet(newDisplayId) != newDisplayId) {
+                                renderThread.refreshDisplayRefreshRate()
+                            }
                         },
                     ) as T
                 }

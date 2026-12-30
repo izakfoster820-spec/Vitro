@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.view.Display
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -100,6 +102,13 @@ fun StudioScreen(
     onLaunchWallpaperPicker: ((Context) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val currentDisplayId = runCatching {
+        view.display?.displayId ?: context.display.displayId
+    }.getOrDefault(Display.DEFAULT_DISPLAY)
+    LaunchedEffect(viewModel, currentDisplayId) {
+        viewModel.onDisplayChanged(currentDisplayId)
+    }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     var colorPickerParamId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -176,6 +185,7 @@ fun StudioScreen(
             renderer = viewModel.previewRenderer,
             onResumeChanged = viewModel::onResumeChanged,
             modifier = Modifier.fillMaxSize(),
+            onDisplayChanged = viewModel::onDisplayChanged,
         )
 
         // 2. Background canvas tap catcher to toggle HUD visibility for unobstructed inspection.
@@ -349,8 +359,6 @@ private fun StudioFloatingTopChrome(
         DiagnosticsOverlay(
             visible = state.diagnosticsVisible,
             statsFlow = viewModel.frameStats,
-            effectiveTier = state.effectiveTier,
-            governorReason = state.governorReason,
             thermalStatus = state.thermalStatus,
         )
 

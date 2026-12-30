@@ -425,6 +425,35 @@ class WallpaperCoordinatorTest {
         assertEquals(TierProfile.BALANCED, restored?.toRenderConfig(isPreview = true)?.effectiveTier)
     }
 
+    @Test
+    fun toRenderConfigPropagatesGovernorReasonForLiveAndPreview() {
+        val base = ResolvedWallpaperTarget(
+            dispatchSeq = 7L,
+            activeRevision = 3L,
+            activePackageId = "gov-pkg",
+            loadedPackage = null,
+            installedPackage = null,
+            paramValues = emptyMap(),
+            postOverride = null,
+            baseTier = TierProfile.BATTERY,
+            safeModeReason = null,
+            governorReason = "Thermal",
+        )
+
+        val liveThermal = base.toRenderConfig(isPreview = false)
+        val previewThermal = base.toRenderConfig(isPreview = true)
+        assertEquals("Thermal", liveThermal.governorReason)
+        assertEquals("Thermal", previewThermal.governorReason)
+        assertEquals(TierProfile.BATTERY, liveThermal.effectiveTier)
+        assertEquals(TierProfile.BATTERY, previewThermal.effectiveTier)
+
+        val batteryCfg = base.copy(governorReason = "Auto: battery 20%").toRenderConfig(isPreview = false)
+        assertEquals("Auto: battery 20%", batteryCfg.governorReason)
+
+        val clearedCfg = base.copy(governorReason = null).toRenderConfig(isPreview = true)
+        assertNull(clearedCfg.governorReason)
+    }
+
     companion object {
         private const val VALID_FRAG = """#version 300 es
 precision highp float;

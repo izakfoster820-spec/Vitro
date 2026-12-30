@@ -63,8 +63,6 @@ import java.util.Locale
 fun DiagnosticsOverlay(
     visible: Boolean,
     statsFlow: StateFlow<FrameStats>,
-    effectiveTier: TierProfile,
-    governorReason: String?,
     thermalStatus: ThermalStatus = ThermalStatus.UNAVAILABLE,
     modifier: Modifier = Modifier,
 ) {
@@ -89,9 +87,7 @@ fun DiagnosticsOverlay(
         }
     }
 
-    val snapshotGovernorReason = sampled.governorReason
-        ?: governorReason.takeIf { sampled.tier == effectiveTier }
-    val tierText = formatTierSummary(sampled.tier, snapshotGovernorReason)
+    val tierText = formatSnapshotTierSummary(sampled)
     val sceneText = if (sampled.sceneWidth > 0 && sampled.sceneHeight > 0) {
         "${sampled.sceneWidth}×${sampled.sceneHeight}"
     } else {
@@ -324,6 +320,9 @@ private fun DiagRow(
         )
     }
 }
+
+internal fun formatSnapshotTierSummary(stats: FrameStats): String =
+    formatTierSummary(stats.tier, stats.governorReason)
 
 internal fun formatTierSummary(tier: TierProfile, governorReason: String?): String {
     val base = when (tier) {
