@@ -58,7 +58,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.Closeable
 import java.math.BigDecimal
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -279,6 +279,7 @@ class StudioViewModel(
     private var wakeBadgeJob: Job? = null
     private var unlockBadgeJob: Job? = null
     private var powerStarted: Boolean = false
+    private val displaySyncGeneration = AtomicLong(0L)
 
     init {
         previewRenderer.inputSampler = { nowNanos ->
@@ -433,6 +434,15 @@ class StudioViewModel(
 
     fun onDisplayChanged(displayId: Int) {
         onDisplayIdChanged(displayId)
+    }
+
+    internal fun registerDisplaySyncSink(): (Int) -> Unit {
+        val generation = displaySyncGeneration.incrementAndGet()
+        return { displayId ->
+            if (generation >= displaySyncGeneration.get()) {
+                onDisplayIdChanged(displayId)
+            }
+        }
     }
 
     fun onFloatParamChanged(paramId: String, rawValue: Float) {
@@ -1005,22 +1015,46 @@ class StudioViewModel(
 
 /**
  * Thread-safe active display ID holder shared between UI display migration callbacks and the
- * Studio render thread's refresh-rate and display-rotation queries. Triggers [onDisplayChanged]
- * only when the display ID actually changes to prevent duplicate refresh requests.
+ * Studio render thread's refresh-rate and display-rotation queries.
+ *
+ * Supports an optional monotonically increasing generation so delayed callbacks from a prior
+ * Activity/View generation can never overwrite a newer display ID, and triggers [onDisplayChanged]
+ * only when the active display ID actually changes.
  */
 internal class ActiveDisplayIdTracker(
     initialDisplayId: Int = Display.DEFAULT_DISPLAY,
     private val onDisplayChanged: () -> Unit = {},
 ) {
-    private val activeDisplayId = AtomicInteger(initialDisplayId)
+    private val lock = Any()
 
-    fun currentDisplayId(): Int = activeDisplayId.get()
+    @Volatile
+    private var activeDisplayId: Int = initialDisplayId
 
-    fun updateDisplayId(newDisplayId: Int): Boolean {
-        if (activeDisplayId.getAndSet(newDisplayId) == newDisplayId) {
-            return false
+    private var activeGeneration: Long = 0L
+
+    fun currentDisplayId(): Int = activeDisplayId
+
+    fun nextGeneration(): Long = synchronized(lock) { ++activeGeneration }
+
+    fun updateDisplayId(newDisplayId: Int, generation: Long? = null): Boolean {
+        val changed = synchronized(lock) {
+            if (generation != null) {
+                if (generation < activeGeneration) {
+                    return false
+                }
+                if (generation > activeGeneration) {
+                    activeGeneration = generation
+                }
+            }
+            if (activeDisplayId == newDisplayId) {
+                return false
+            }
+            activeDisplayId = newDisplayId
+            true
         }
-        onDisplayChanged()
-        return true
+        if (changed) {
+            onDisplayChanged()
+        }
+        return changed
     }
 }

@@ -62,7 +62,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -103,21 +102,8 @@ fun StudioScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val configuration = LocalConfiguration.current
-    val currentDisplayId = resolveAuthoritativeDisplayId(
-        attachedViewDisplayId = runCatching { view.display?.displayId }.getOrNull(),
-        isViewAttached = view.isAttachedToWindow,
-        contextDisplayId = runCatching { context.display.displayId }.getOrNull(),
-    )
-    LaunchedEffect(viewModel, configuration, currentDisplayId) {
-        val resolvedDisplayId = resolveAuthoritativeDisplayId(
-            attachedViewDisplayId = runCatching { view.display?.displayId }.getOrNull(),
-            isViewAttached = view.isAttachedToWindow,
-            contextDisplayId = runCatching { context.display.displayId }.getOrNull(),
-        )
-        if (resolvedDisplayId != null) {
-            viewModel.onDisplayChanged(resolvedDisplayId)
-        }
+    val displaySyncSink = remember(viewModel, view) {
+        viewModel.registerDisplaySyncSink()
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -195,7 +181,7 @@ fun StudioScreen(
             renderer = viewModel.previewRenderer,
             onResumeChanged = viewModel::onResumeChanged,
             modifier = Modifier.fillMaxSize(),
-            onDisplayChanged = viewModel::onDisplayChanged,
+            onDisplayChanged = displaySyncSink,
         )
 
         // 2. Background canvas tap catcher to toggle HUD visibility for unobstructed inspection.

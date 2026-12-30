@@ -427,6 +427,25 @@ class StudioViewModelTest {
     }
 
     @Test
+    fun staleDisplaySyncSinkIsIgnoredAfterNewerViewRegisters() = runTest(testDispatcher) {
+        val observedDisplayIds = mutableListOf<Int>()
+        val vm = createViewModel(onDisplayIdChanged = observedDisplayIds::add)
+        advanceUntilIdle()
+
+        val oldSink = vm.registerDisplaySyncSink()
+        oldSink(0)
+
+        val newSink = vm.registerDisplaySyncSink()
+        newSink(2)
+
+        // Delayed callback from the superseded View generation must be ignored.
+        oldSink(0)
+        newSink(3)
+
+        assertEquals(listOf(0, 2, 3), observedDisplayIds)
+    }
+
+    @Test
     fun sameTierGovernorReasonChangesPushMatchingRenderConfig() = runTest(testDispatcher) {
         settingsStore.write(
             VitroSettings(
