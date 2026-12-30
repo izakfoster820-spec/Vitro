@@ -958,12 +958,16 @@ class StudioViewModel(
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     val displayManager = appContext.getSystemService(DisplayManager::class.java)
-                    val activeDisplayId = AtomicInteger(initialDisplayId)
-                    val renderThread = RenderThread(
+                    lateinit var renderThread: RenderThread
+                    val displayTracker = ActiveDisplayIdTracker(
+                        initialDisplayId = initialDisplayId,
+                        onDisplayChanged = { renderThread.refreshDisplayRefreshRate() },
+                    )
+                    renderThread = RenderThread(
                         name = "VitroStudioRender",
                         displayRefreshRateSource = com.izakfoster.vitro.gl.AndroidDisplayRefreshRateSource(
                             displayManager = displayManager,
-                            displayIdProvider = { activeDisplayId.get() },
+                            displayIdProvider = displayTracker::currentDisplayId,
                         ),
                     )
                     val motionFilter = MotionFilter()
@@ -983,20 +987,40 @@ class StudioViewModel(
                         isVitroActiveWallpaper = isVitroActiveWallpaper,
                         displayRotationProvider = {
                             val rotation = runCatching {
-                                displayManager?.getDisplay(activeDisplayId.get())?.rotation
+                                displayManager?.getDisplay(displayTracker.currentDisplayId())?.rotation
                                     ?: displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
                                     ?: 0
                             }.getOrDefault(0)
                             DisplayRotation.fromSurfaceRotation(rotation)
                         },
                         onDisplayIdChanged = { newDisplayId ->
-                            if (activeDisplayId.getAndSet(newDisplayId) != newDisplayId) {
-                                renderThread.refreshDisplayRefreshRate()
-                            }
+                            displayTracker.updateDisplayId(newDisplayId)
                         },
                     ) as T
                 }
             }
         }
+    }
+}
+
+/**
+ * Thread-safe active display ID holder shared between UI display migration callbacks and the
+ * Studio render thread's refresh-rate and display-rotation queries. Triggers [onDisplayChanged]
+ * only when the display ID actually changes to prevent duplicate refresh requests.
+ */
+internal class ActiveDisplayIdTracker(
+    initialDisplayId: Int = Display.DEFAULT_DISPLAY,
+    private val onDisplayChanged: () -> Unit = {},
+) {
+    private val activeDisplayId = AtomicInteger(initialDisplayId)
+
+    fun currentDisplayId(): Int = activeDisplayId.get()
+
+    fun updateDisplayId(newDisplayId: Int): Boolean {
+        if (activeDisplayId.getAndSet(newDisplayId) == newDisplayId) {
+            return false
+        }
+        onDisplayChanged()
+        return true
     }
 }

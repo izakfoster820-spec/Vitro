@@ -82,20 +82,32 @@ interface DisplayRefreshRateSource {
  * Lifecycle-safe Android [DisplayManager] adapter querying the target display's physical
  * refresh rate (with fallback to [Display.DEFAULT_DISPLAY]).
  */
-class AndroidDisplayRefreshRateSource(
+class AndroidDisplayRefreshRateSource internal constructor(
     private val displayManager: DisplayManager?,
-    private val displayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY },
+    private val displayIdProvider: () -> Int,
+    private val refreshRateForDisplayId: (Int) -> Float?,
 ) : DisplayRefreshRateSource {
 
+    constructor(
+        displayManager: DisplayManager?,
+        displayIdProvider: () -> Int = { Display.DEFAULT_DISPLAY },
+    ) : this(
+        displayManager = displayManager,
+        displayIdProvider = displayIdProvider,
+        refreshRateForDisplayId = { id -> displayManager?.getDisplay(id)?.refreshRate },
+    )
+
     override fun currentRefreshRateHz(): Float? {
-        val dm = displayManager ?: return null
         val targetId = runCatching { displayIdProvider() }.getOrDefault(Display.DEFAULT_DISPLAY)
-        val display = runCatching {
-            dm.getDisplay(targetId) ?: dm.getDisplay(Display.DEFAULT_DISPLAY)
-        }.getOrNull() ?: return null
-        return runCatching { display.refreshRate }
-            .getOrNull()
-            ?.takeIf { it.isFinite() && it > 0f }
+        val rate = runCatching {
+            refreshRateForDisplayId(targetId)
+                ?: if (targetId != Display.DEFAULT_DISPLAY) {
+                    refreshRateForDisplayId(Display.DEFAULT_DISPLAY)
+                } else {
+                    null
+                }
+        }.getOrNull()
+        return rate?.takeIf { it.isFinite() && it > 0f }
     }
 
     override fun observe(handler: Handler, onChanged: (Float?) -> Unit): Closeable {

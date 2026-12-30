@@ -5,7 +5,6 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.view.Display
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -63,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -103,11 +103,21 @@ fun StudioScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val currentDisplayId = runCatching {
-        view.display?.displayId ?: context.display.displayId
-    }.getOrDefault(Display.DEFAULT_DISPLAY)
-    LaunchedEffect(viewModel, currentDisplayId) {
-        viewModel.onDisplayChanged(currentDisplayId)
+    val configuration = LocalConfiguration.current
+    val currentDisplayId = resolveAuthoritativeDisplayId(
+        attachedViewDisplayId = runCatching { view.display?.displayId }.getOrNull(),
+        isViewAttached = view.isAttachedToWindow,
+        contextDisplayId = runCatching { context.display.displayId }.getOrNull(),
+    )
+    LaunchedEffect(viewModel, configuration, currentDisplayId) {
+        val resolvedDisplayId = resolveAuthoritativeDisplayId(
+            attachedViewDisplayId = runCatching { view.display?.displayId }.getOrNull(),
+            isViewAttached = view.isAttachedToWindow,
+            contextDisplayId = runCatching { context.display.displayId }.getOrNull(),
+        )
+        if (resolvedDisplayId != null) {
+            viewModel.onDisplayChanged(resolvedDisplayId)
+        }
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
