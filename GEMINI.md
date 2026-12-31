@@ -81,3 +81,9 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 - **Stack:** Kotlin 2.5, Jetpack Compose (Material 3 + Adaptive), Navigation 3, EGL14 + OpenGL ES 3.0+ (`#version 300 es`), `WallpaperService` (`:wallpaper` isolated process), `kotlinx.serialization`, Gradle 9.6 / AGP 9.5 (`minSdk = 30`, `compileSdk = 36`, `targetSdk = 36`, `applicationId = com.izakfoster.vitro`).
 - **Run / Verify Command:** `./gradlew assembleDebug testDebugUnitTest lintDebug` (and `./gradlew connectedDebugAndroidTest` on emulator/device).
 - **Out of Scope:** Audio, home-screen touch interactions, CPU custom physics or dynamic code execution in `.vtr` packages, multi-pass/ping-pong render graphs, cubemaps, cloud accounts/marketplace, `SharedPreferences` (never `MODE_MULTI_PROCESS`), third-party image/blur/color-picker/DI libraries, and web UI skills (`.agent/skills/web-ui-libraries/SKILL.md`).
+
+## Project Knowledge Base (`Vitro-Knowledge`)
+
+- **Repository:** [`izakfoster820-spec/Vitro-Knowledge`](https://github.com/izakfoster820-spec/Vitro-Knowledge) (branch: `main`) — separate living knowledge repository for Vitro architecture, dependencies, roadmap, decisions, validation records, and device profiles.
+- **Before implementing changes:** Read [`AGENTS.md`](https://github.com/izakfoster820-spec/Vitro-Knowledge/blob/main/AGENTS.md) and [`00-Index/Home.md`](https://github.com/izakfoster820-spec/Vitro-Knowledge/blob/main/00-Index/Home.md), then consult the relevant subsystem pages (including `00-Index/Architecture-Map.md` and `00-Index/Dependency-Graph.md`). Always verify assumptions against the actual `Vitro` source code.
+- **After meaningful changes:** Follow the Knowledge Maintenance Contract in [`Vitro-Knowledge/AGENTS.md`](https://github.com/izakfoster820-spec/Vitro-Knowledge/blob/main/AGENTS.md) to update affected knowledge pages before marking the task complete (skip trivial edits).
