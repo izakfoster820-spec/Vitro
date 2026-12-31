@@ -174,10 +174,8 @@ jobs:
           RELEASE_NOTES="$(printf '%s\n' \
             "## What's New in Vitro ${GITHUB_REF_NAME}" \
             "" \
-            "- **New App Icon:** Official celestial crescent-and-orbit adaptive launcher icon with safe-zone framing, monochrome Material You themed icon (Android 13+), and legacy density icons." \
-            "- **Studio Redesign:** Full-screen live canvas paired with a translucent floating glass bottom dock for distraction-free editing." \
-            "- **Dynamic Status-Bar Contrast:** Reports dynamic \`WallpaperColors\` and top-strip luminance contrast hints to Android launchers and lock screens." \
-            "- **Ink Horizon v1.6.0:** Geodesic thin-disk black hole sample package with full 3D orientation and position controls (bundled below alongside \`event-horizon.vtr\`)." \
+            "- **Stage 1 Application & Diagnostics State:** Complete Stage 1 renderer and diagnostics implementation including GPU pass timing (\`GpuPassTimer\`), performance metrics (\`PerfMetrics\`), diagnostics log formatting, and hardened Studio display-ID synchronization across lifecycle transitions." \
+            "- **Complete 6-Wallpaper Collection:** Includes all six existing wallpaper packages unchanged from the Stage 1 baseline (\`event-horizon\`, \`ink-horizon\`, \`ink-horizon-lite\`, \`silent-shore\`, \`aether-bloom\`, and the \`hello-vitro\` source reference) — five \`.vtr\` packages are attached as release assets below and all six directories are included in the repository and source archives." \
             "" \
             "## Signing & Verification" \
             "" \
