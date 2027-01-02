@@ -113,6 +113,7 @@ class PackageStore(
      */
     fun loadPackage(id: String): LoadedPackage? {
         val installed = getInstalled(id) ?: return null
+        if (installed.manifest.schema != ManifestValidator.SCHEMA_V1) return null
         val fragFile = File(installed.directory, "scene.frag")
         if (!fragFile.isFile) return null
         val fragSource = fragFile.readText(Charsets.UTF_8)

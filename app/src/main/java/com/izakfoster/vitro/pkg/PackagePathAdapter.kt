@@ -88,7 +88,11 @@ object PackagePathAdapter {
     }
 
     fun resolveSafeShaderFile(packageDir: File, relativePath: String): File? {
-        if (relativePath.isBlank() || relativePath.startsWith("/") || relativePath.contains('\\')) {
+        if (relativePath.isBlank() ||
+            relativePath.indexOf('\u0000') >= 0 ||
+            relativePath.startsWith("/") ||
+            relativePath.contains('\\')
+        ) {
             return null
         }
         val canonicalRoot = packageDir.canonicalFile

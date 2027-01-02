@@ -31,7 +31,6 @@ sealed interface ManifestValidationResult {
  * and rejecting `NaN`/`Infinity`/overflowing floats), and emits exact JSON paths in `E2xx`.
  */
 object ManifestValidator {
-    const val SUPPORTED_SCHEMA: Int = 1
     const val MIN_SUPPORTED_SCHEMA: Int = 1
     const val MAX_SUPPORTED_SCHEMA: Int = 2
     const val SCHEMA_V1: Int = 1
@@ -615,6 +614,27 @@ object ManifestValidator {
                 "paths.lite.shader: must reference a distinct shader file from paths.high.shader.",
                 jsonPath = "paths.lite.shader",
             )
+        }
+        if (availableFiles != null) {
+            if ("scene.frag" in availableFiles) {
+                return ImportError(
+                    code = "E104",
+                    stage = Stage.ARCHIVE,
+                    message = "Unexpected file 'scene.frag' is not allowed in a schema 2 package.",
+                    file = "scene.frag",
+                )
+            }
+            val unexpectedPathFile = availableFiles.firstOrNull {
+                it.startsWith("paths/") && it != highResult.shaderPath && it != liteResult.shaderPath
+            }
+            if (unexpectedPathFile != null) {
+                return ImportError(
+                    code = "E104",
+                    stage = Stage.ARCHIVE,
+                    message = "Unexpected path shader '$unexpectedPathFile' is not declared in manifest.json paths.",
+                    file = unexpectedPathFile,
+                )
+            }
         }
         return null
     }

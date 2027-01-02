@@ -73,7 +73,7 @@ data class TrialBudget(
  *
  * Runs on its own off-screen pbuffer context in the UI process (never on the caller thread,
  * never in `:wallpaper`):
- * 1. Compiles and links `scene.frag` (`E401` / `E402` with parsed vendor line + excerpt)
+ * 1. Compiles and links the target fragment shader (`E401` / `E402` with parsed vendor line + excerpt)
  * 2. Verifies `glGetFragDataLocation(programId, "fragColor") == 0` (`E504`)
  * 3. Reflects active uniforms (`E501` / `E502` / `E503` / `W510`)
  * 4. Enforces texture header bounds & 96 MB budget (`E601` / `E602` / `E603`) + unpremultiplied decode
@@ -95,6 +95,13 @@ class GlValidator(
         manifest: Manifest,
         fragSource: String,
         stagingDir: File,
+    ): ShaderValidationOutcome = validate(manifest, fragSource, stagingDir, shaderFileName = "scene.frag")
+
+    override fun validate(
+        manifest: Manifest,
+        fragSource: String,
+        stagingDir: File,
+        shaderFileName: String,
     ): ShaderValidationOutcome {
         val outcomeRef = AtomicReference<ShaderValidationOutcome>()
         val errorRef = AtomicReference<Throwable>()
@@ -102,7 +109,7 @@ class GlValidator(
         val worker = Thread(
             {
                 try {
-                    outcomeRef.set(validateOnDedicatedGlThread(manifest, fragSource, stagingDir))
+                    outcomeRef.set(validateOnDedicatedGlThread(manifest, fragSource, stagingDir, shaderFileName))
                 } catch (t: Throwable) {
                     errorRef.set(t)
                 }
@@ -148,6 +155,7 @@ class GlValidator(
         manifest: Manifest,
         fragSource: String,
         stagingDir: File,
+        shaderFileName: String,
     ): ShaderValidationOutcome {
         val egl = EglCore()
         if (!egl.init()) {
@@ -175,7 +183,7 @@ class GlValidator(
                             code = "E401",
                             stage = Stage.COMPILE,
                             message = parsed.summary ?: "$stagePrefix shader compilation failed.",
-                            file = "scene.frag",
+                            file = shaderFileName,
                             line = parsed.line,
                             column = parsed.column,
                             excerpt = parsed.line?.let { SourceExcerpt.around(fragSource, it) },
@@ -190,7 +198,7 @@ class GlValidator(
                             code = "E402",
                             stage = Stage.LINK,
                             message = parsed.summary ?: "Shader program link failed.",
-                            file = "scene.frag",
+                            file = shaderFileName,
                             line = parsed.line,
                             column = parsed.column,
                             excerpt = parsed.line?.let { SourceExcerpt.around(fragSource, it) },
@@ -214,8 +222,8 @@ class GlValidator(
                             ImportError(
                                 code = "E504",
                                 stage = Stage.REFLECT,
-                                message = "scene.frag must output to 'fragColor' at location 0 (resolved location $fragLoc).",
-                                file = "scene.frag",
+                                message = "$shaderFileName must output to 'fragColor' at location 0 (resolved location $fragLoc).",
+                                file = shaderFileName,
                             ),
                         )
                     }
@@ -224,7 +232,9 @@ class GlValidator(
                 val reflected = program.activeUniforms().map { u ->
                     ReflectedUniform(name = u.name, glType = u.glType, size = u.size)
                 }
-                reflectionWarnings = when (val refRes = UniformReflectionValidator.validate(manifest, reflected)) {
+                reflectionWarnings = when (
+                    val refRes = UniformReflectionValidator.validate(manifest, reflected, fileName = shaderFileName)
+                ) {
                     is ReflectionValidationResult.Valid -> refRes.warnings
                     is ReflectionValidationResult.Invalid -> return ShaderValidationOutcome.Invalid(refRes.error)
                 }
@@ -293,7 +303,7 @@ class GlValidator(
                             code = "E702",
                             stage = Stage.TRIAL,
                             message = "Trial renderer failed to load package (${loadRes.stage}): ${loadRes.message}",
-                            file = "scene.frag",
+                            file = shaderFileName,
                             rawLog = loadRes.message,
                         ),
                     )
@@ -368,7 +378,7 @@ class GlValidator(
                                         elapsedMs,
                                         maxSingleMs,
                                     ),
-                                    file = "scene.frag",
+                                    file = shaderFileName,
                                 ),
                             )
                         }
@@ -388,7 +398,7 @@ class GlValidator(
                                         "Very heavy on this device (median %.1f ms); expect < 10 FPS.",
                                         medianMs,
                                     ),
-                                    file = "scene.frag",
+                                    file = shaderFileName,
                                 ),
                             )
                         }

@@ -1,11 +1,15 @@
 package com.izakfoster.vitro.pkg
 
 import com.izakfoster.vitro.core.VitroPaths
+import com.izakfoster.vitro.pkg.model.ImportError
+import com.izakfoster.vitro.pkg.model.ImportWarning
+import com.izakfoster.vitro.pkg.model.Manifest
 import com.izakfoster.vitro.pkg.model.QualityMode
 import com.izakfoster.vitro.pkg.model.RenderPathId
 import com.izakfoster.vitro.pkg.model.SceneQuality
 import com.izakfoster.vitro.pkg.model.Stage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -49,13 +53,41 @@ class Schema2ValidationTest {
 
         val paths = createTestPaths("s2_store")
         val store = PackageStore(paths)
+        val validatedCalls = mutableListOf<Pair<String, String>>()
         val importer = PackageImporter(
             paths = paths,
             store = store,
-            shaderValidator = ShaderValidator { _, _, _ -> ShaderValidationOutcome.Valid(emptyList(), 2.0, false) },
+            shaderValidator = object : ShaderValidator {
+                override fun validate(manifest: Manifest, fragSource: String, stagingDir: File): ShaderValidationOutcome =
+                    validate(manifest, fragSource, stagingDir, "scene.frag")
+
+                override fun validate(
+                    manifest: Manifest,
+                    fragSource: String,
+                    stagingDir: File,
+                    shaderFileName: String,
+                ): ShaderValidationOutcome {
+                    validatedCalls.add(shaderFileName to fragSource)
+                    val warnings = if (shaderFileName == "paths/lite.frag") {
+                        listOf(ImportWarning("W711", Stage.TRIAL, "Slow frame", file = shaderFileName))
+                    } else {
+                        emptyList()
+                    }
+                    return ShaderValidationOutcome.Valid(warnings, 2.0, false)
+                }
+            },
         )
         val importRes = importer.importArchive(vtr)
         assertTrue("Expected import success, got $importRes", importRes is ImportResult.Installed)
+        val installed = importRes as ImportResult.Installed
+        assertEquals(
+            listOf(
+                "paths/high.frag" to File(staging, "paths/high.frag").readText(Charsets.UTF_8),
+                "paths/lite.frag" to File(staging, "paths/lite.frag").readText(Charsets.UTF_8),
+            ),
+            validatedCalls,
+        )
+        assertEquals(listOf("paths/lite.frag"), installed.warnings.map { it.file })
 
         val multi = store.loadMultiPathPackage("schema2-spike")
         assertNotNull("Expected installed schema 2 package to load via loadMultiPathPackage", multi)
@@ -65,6 +97,8 @@ class Schema2ValidationTest {
         assertEquals(QualityMode.PATH_OWNED, multi.paths.getValue(RenderPathId.LITE).qualityMode)
         assertEquals(SceneQuality.LITE, multi.paths.getValue(RenderPathId.LITE).defaultSceneQuality)
         assertNull("Legacy loadPackage should return null without scene.frag", store.loadPackage("schema2-spike"))
+        File(installed.installedPackage.directory, "scene.frag").writeText("// stray")
+        assertNull("Legacy loadPackage must return null for schema 2 even if scene.frag exists", store.loadPackage("schema2-spike"))
     }
 
     @Test
@@ -86,13 +120,27 @@ class Schema2ValidationTest {
           "schema": 0,
           "id": "zero-schema",
           "name": "Zero",
-          "version": "0.1.0"
+          "version": "0.1.0",
+          "unknownV0Key": true
         }"""
         val res0 = ManifestValidator.validate(schemaZero.toByteArray(Charsets.UTF_8))
         assertTrue(res0 is ManifestValidationResult.Invalid)
         val err0 = (res0 as ManifestValidationResult.Invalid).error
         assertEquals("E201", err0.code)
         assertEquals("schema", err0.jsonPath)
+
+        val schemaNeg = """{
+          "schema": -1,
+          "id": "neg-schema",
+          "name": "Negative",
+          "version": "0.1.0",
+          "unknownNegKey": true
+        }"""
+        val resNeg = ManifestValidator.validate(schemaNeg.toByteArray(Charsets.UTF_8))
+        assertTrue(resNeg is ManifestValidationResult.Invalid)
+        val errNeg = (resNeg as ManifestValidationResult.Invalid).error
+        assertEquals("E201", errNeg.code)
+        assertEquals("schema", errNeg.jsonPath)
     }
 
     @Test
@@ -221,6 +269,200 @@ class Schema2ValidationTest {
         val err = (res as ImportResult.Failed).error
         assertEquals("E301", err.code)
         assertEquals("paths/lite.frag", err.file)
+    }
+
+    @Test
+    fun schema2RejectsUnexpectedSceneFragAndUndeclaredPathShaders() {
+        val manifestText = VtrFixtureBuilder.readFixtureResourceText("schema2_spike", "manifest.json")
+        val highFrag = VtrFixtureBuilder.readFixtureResourceText("schema2_spike", "paths/high.frag")
+        val liteFrag = VtrFixtureBuilder.readFixtureResourceText("schema2_spike", "paths/lite.frag")
+
+        // ManifestValidator direct checks
+        val withScene = ManifestValidator.validate(
+            manifestText.toByteArray(Charsets.UTF_8),
+            availableFiles = setOf("manifest.json", "paths/high.frag", "paths/lite.frag", "scene.frag"),
+        )
+        assertTrue("Expected E104 for scene.frag in schema 2, got $withScene", withScene is ManifestValidationResult.Invalid)
+        val sceneErr = (withScene as ManifestValidationResult.Invalid).error
+        assertEquals("E104", sceneErr.code)
+        assertEquals(Stage.ARCHIVE, sceneErr.stage)
+        assertEquals("scene.frag", sceneErr.file)
+
+        val withExtra = ManifestValidator.validate(
+            manifestText.toByteArray(Charsets.UTF_8),
+            availableFiles = setOf("manifest.json", "paths/high.frag", "paths/lite.frag", "paths/extra.frag"),
+        )
+        assertTrue("Expected E104 for undeclared paths/extra.frag, got $withExtra", withExtra is ManifestValidationResult.Invalid)
+        val extraErr = (withExtra as ManifestValidationResult.Invalid).error
+        assertEquals("E104", extraErr.code)
+        assertEquals(Stage.ARCHIVE, extraErr.stage)
+        assertEquals("paths/extra.frag", extraErr.file)
+
+        // PackageImporter end-to-end checks ensure invalid unvalidated shaders cannot bypass import
+        for ((extraPath, folderName) in listOf(
+            "scene.frag" to "s2_extra_scene",
+            "paths/extra.frag" to "s2_extra_path",
+        )) {
+            val vtr = VtrFixtureBuilder.buildCustomZip(
+                File(tempFolder.newFolder(folderName), "extra.vtr"),
+                linkedMapOf(
+                    "manifest.json" to manifestText.toByteArray(Charsets.UTF_8),
+                    "paths/high.frag" to highFrag.toByteArray(Charsets.UTF_8),
+                    "paths/lite.frag" to liteFrag.toByteArray(Charsets.UTF_8),
+                    extraPath to "not valid glsl".toByteArray(Charsets.UTF_8),
+                ),
+            )
+            var validatorCalled = false
+            val paths = createTestPaths("${folderName}_store")
+            val importer = PackageImporter(
+                paths = paths,
+                store = PackageStore(paths),
+                shaderValidator = ShaderValidator { _, _, _ ->
+                    validatorCalled = true
+                    ShaderValidationOutcome.Valid(emptyList(), 2.0, false)
+                },
+            )
+            val res = importer.importArchive(vtr)
+            assertTrue("Expected E104 for $extraPath, got $res", res is ImportResult.Failed)
+            val err = (res as ImportResult.Failed).error
+            assertEquals("E104", err.code)
+            assertEquals(Stage.ARCHIVE, err.stage)
+            assertEquals(extraPath, err.file)
+            assertFalse("ShaderValidator must not run when $extraPath fails manifest archive check", validatorCalled)
+            assertTrue(paths.stagingRootDir.listFiles().orEmpty().isEmpty())
+        }
+    }
+
+    @Test
+    fun schema2ImporterAttributesGlValidationFailuresAndWarningsToFailingPath() {
+        val vtr = buildSchema2SpikeZip(File(tempFolder.newFolder("s2_gl_attr"), "schema2-spike.vtr"))
+        val highFrag = VtrFixtureBuilder.readFixtureResourceText("schema2_spike", "paths/high.frag")
+
+        // A: 4-arg ShaderValidator fails on paths/high.frag
+        run {
+            val paths = createTestPaths("s2_gl_attr_high")
+            val importer = PackageImporter(
+                paths = paths,
+                store = PackageStore(paths),
+                shaderValidator = object : ShaderValidator {
+                    override fun validate(manifest: Manifest, fragSource: String, stagingDir: File): ShaderValidationOutcome =
+                        validate(manifest, fragSource, stagingDir, "scene.frag")
+
+                    override fun validate(
+                        manifest: Manifest,
+                        fragSource: String,
+                        stagingDir: File,
+                        shaderFileName: String,
+                    ): ShaderValidationOutcome = ShaderValidationOutcome.Invalid(
+                        ImportError("E401", Stage.COMPILE, "compile error", file = shaderFileName),
+                    )
+                },
+            )
+            val res = importer.importArchive(vtr)
+            assertTrue(res is ImportResult.Failed)
+            assertEquals("E401", (res as ImportResult.Failed).error.code)
+            assertEquals("paths/high.frag", res.error.file)
+            assertFalse(paths.validatingSentinelFile.exists())
+            assertTrue(paths.stagingRootDir.listFiles().orEmpty().isEmpty())
+        }
+
+        // B: 4-arg ShaderValidator passes high with W510 and fails on paths/lite.frag
+        run {
+            val paths = createTestPaths("s2_gl_attr_lite")
+            val importer = PackageImporter(
+                paths = paths,
+                store = PackageStore(paths),
+                shaderValidator = object : ShaderValidator {
+                    override fun validate(manifest: Manifest, fragSource: String, stagingDir: File): ShaderValidationOutcome =
+                        validate(manifest, fragSource, stagingDir, "scene.frag")
+
+                    override fun validate(
+                        manifest: Manifest,
+                        fragSource: String,
+                        stagingDir: File,
+                        shaderFileName: String,
+                    ): ShaderValidationOutcome = if (shaderFileName == "paths/high.frag") {
+                        ShaderValidationOutcome.Valid(
+                            listOf(ImportWarning("W510", Stage.REFLECT, "unused", file = shaderFileName)),
+                            2.0,
+                            false,
+                        )
+                    } else {
+                        ShaderValidationOutcome.Invalid(
+                            ImportError("E401", Stage.COMPILE, "compile error", file = shaderFileName),
+                        )
+                    }
+                },
+            )
+            val res = importer.importArchive(vtr)
+            assertTrue(res is ImportResult.Failed)
+            assertEquals("E401", (res as ImportResult.Failed).error.code)
+            assertEquals("paths/lite.frag", res.error.file)
+            assertFalse(paths.validatingSentinelFile.exists())
+            assertTrue(paths.stagingRootDir.listFiles().orEmpty().isEmpty())
+        }
+
+        // C: legacy 3-arg SAM lambda returning "scene.frag" has both errors and warnings rewritten to the active path
+        run {
+            val paths = createTestPaths("s2_gl_attr_legacy_err")
+            val importer = PackageImporter(
+                paths = paths,
+                store = PackageStore(paths),
+                shaderValidator = ShaderValidator { _, fragSource, _ ->
+                    if (fragSource == highFrag) {
+                        ShaderValidationOutcome.Valid(
+                            listOf(ImportWarning("W510", Stage.REFLECT, "unused", file = "scene.frag")),
+                            2.0,
+                            false,
+                        )
+                    } else {
+                        ShaderValidationOutcome.Invalid(
+                            ImportError("E401", Stage.COMPILE, "compile error", file = "scene.frag"),
+                        )
+                    }
+                },
+            )
+            val res = importer.importArchive(vtr)
+            assertTrue(res is ImportResult.Failed)
+            assertEquals("paths/lite.frag", (res as ImportResult.Failed).error.file)
+            assertFalse(paths.validatingSentinelFile.exists())
+            assertTrue(paths.stagingRootDir.listFiles().orEmpty().isEmpty())
+        }
+
+        run {
+            val paths = createTestPaths("s2_gl_attr_legacy_warn")
+            val importer = PackageImporter(
+                paths = paths,
+                store = PackageStore(paths),
+                shaderValidator = ShaderValidator { _, _, _ ->
+                    ShaderValidationOutcome.Valid(
+                        listOf(ImportWarning("W510", Stage.REFLECT, "unused", file = "scene.frag")),
+                        2.0,
+                        false,
+                    )
+                },
+            )
+            val res = importer.importArchive(vtr)
+            assertTrue(res is ImportResult.Installed)
+            assertEquals(
+                listOf("paths/high.frag", "paths/lite.frag"),
+                (res as ImportResult.Installed).warnings.map { it.file },
+            )
+        }
+    }
+
+    @Test
+    fun resolveSafeShaderFileRejectsTraversalAndNullBytes() {
+        val pkgDir = tempFolder.newFolder("safe_shader_root")
+        val pathsDir = File(pkgDir, "paths").apply { mkdirs() }
+        File(pathsDir, "high.frag").writeText("// valid")
+
+        assertNotNull(PackagePathAdapter.resolveSafeShaderFile(pkgDir, "paths/high.frag"))
+        assertNull(PackagePathAdapter.resolveSafeShaderFile(pkgDir, "../evil.frag"))
+        assertNull(PackagePathAdapter.resolveSafeShaderFile(pkgDir, "/abs/high.frag"))
+        assertNull(PackagePathAdapter.resolveSafeShaderFile(pkgDir, "paths\\high.frag"))
+        assertNull(PackagePathAdapter.resolveSafeShaderFile(pkgDir, "paths/high.frag\u0000.txt"))
+        assertNull(PackagePathAdapter.resolveSafeShaderFile(pkgDir, "   "))
     }
 
     @Test

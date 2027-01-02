@@ -36,6 +36,13 @@ fun interface ShaderValidator {
         fragSource: String,
         stagingDir: File,
     ): ShaderValidationOutcome
+
+    fun validate(
+        manifest: Manifest,
+        fragSource: String,
+        stagingDir: File,
+        shaderFileName: String,
+    ): ShaderValidationOutcome = validate(manifest, fragSource, stagingDir)
 }
 
 /**
@@ -127,7 +134,7 @@ sealed interface ImportResult {
  * 1. Stage copy (64 MB cap `E101`) + SHA-256 digest
  * 2. Crash-quarantine check (`E701` from prior `validating.json` sentinel)
  * 3. [VtrArchiveReader] secure ZIP extract into `packages/.staging/<uuid>/`
- * 4. [ManifestValidator] strict schema 1 validation
+ * 4. [ManifestValidator] strict schema 1 / schema 2 validation
  * 5. [ShaderSourceRules] static GLSL rules + multi-out check
  * 6. Write `state/validating.json` sentinel -> run [ShaderValidator] (`GlValidator`) -> clear sentinel
  * 7. Atomic install or return [ImportResult.NeedsReplaceConfirmation]
@@ -247,7 +254,7 @@ class PackageImporter(
                         VitroJson.strict.encodeToString(ValidatorSentinel(id = manifest.id, sha256 = sha256)),
                     )
                     val glOutcome = try {
-                        shaderValidator.validate(manifest, fragSource, stagingDir)
+                        shaderValidator.validate(manifest, fragSource, stagingDir, "scene.frag")
                     } finally {
                         paths.validatingSentinelFile.delete()
                     }
@@ -312,8 +319,12 @@ class PackageImporter(
                             pathsSpec.high.shader to highSource,
                             pathsSpec.lite.shader to liteSource,
                         )) {
-                            when (val glOutcome = shaderValidator.validate(manifest, source, stagingDir)) {
-                                is ShaderValidationOutcome.Valid -> collectedWarnings.addAll(glOutcome.warnings)
+                            when (val glOutcome = shaderValidator.validate(manifest, source, stagingDir, shaderPath)) {
+                                is ShaderValidationOutcome.Valid -> collectedWarnings.addAll(
+                                    glOutcome.warnings.map { w ->
+                                        if (w.file == "scene.frag") w.copy(file = shaderPath) else w
+                                    },
+                                )
                                 is ShaderValidationOutcome.Invalid -> {
                                     val err = if (glOutcome.error.file == "scene.frag") {
                                         glOutcome.error.copy(file = shaderPath)

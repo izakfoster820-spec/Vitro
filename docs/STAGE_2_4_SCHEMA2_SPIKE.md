@@ -58,7 +58,7 @@ Existing Schema 1 root fields (`id`, `name`, `version`, `author`, `description`,
 - Archive extraction requires `manifest.json` and at least one shader (`scene.frag` or a `paths/*.frag` file), reporting `E108` otherwise.
 - `ManifestValidator` enforces schema-specific archive rules when `availableFiles` is provided:
   - `schema: 1` requires `scene.frag` (`E108`) and rejects any `paths/*` entry (`E104`).
-  - `schema: 2` requires both declared `paths.high.shader` and `paths.lite.shader` (`E210`).
+  - `schema: 2` requires both declared `paths.high.shader` and `paths.lite.shader` (`E210`) and rejects `scene.frag` or any undeclared `paths/*` entry (`E104`).
 
 ### Deliberately Omitted Speculative Fields
 

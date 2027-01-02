@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.izakfoster.vitro.core.AtomicFile
 import com.izakfoster.vitro.core.VitroJson
 import com.izakfoster.vitro.core.VitroPaths
+import com.izakfoster.vitro.pkg.model.RenderPathId
 import com.izakfoster.vitro.pkg.model.Stage
 import com.izakfoster.vitro.pkg.model.ValidatorSentinel
 import kotlinx.serialization.encodeToString
@@ -333,6 +334,136 @@ class PackageImportInstrumentedTest {
             installed.warnings.none { it.code == "W510" },
         )
         assertNotNull(installed.installedPackage.previewFile)
+    }
+
+    @Test
+    fun schema2ValidatesBothHighAndLiteThroughRealGlValidator() {
+        val highFrag = """
+            #version 300 es
+            precision highp float;
+            in vec2 vUv;
+            out vec4 fragColor;
+            uniform vec3 pAccent;
+            void main() {
+                fragColor = vec4(pAccent * (0.4 + 0.6 * vUv.x), 1.0);
+            }
+        """.trimIndent() + "\n"
+        val validLiteFrag = """
+            #version 300 es
+            precision mediump float;
+            in vec2 vUv;
+            out vec4 fragColor;
+            void main() {
+                fragColor = vec4(vUv.x, vUv.y, 0.5, 1.0);
+            }
+        """.trimIndent() + "\n"
+        val compileErrorLiteFrag = """
+            #version 300 es
+            precision mediump float;
+            out vec4 fragColor;
+            void main() {
+                thisIsNotValidGlsl();
+                fragColor = vec4(1.0);
+            }
+        """.trimIndent() + "\n"
+        val undeclaredUniformLiteFrag = """
+            #version 300 es
+            precision mediump float;
+            out vec4 fragColor;
+            uniform float pUndeclared;
+            void main() {
+                fragColor = vec4(pUndeclared, 0.0, 0.0, 1.0);
+            }
+        """.trimIndent() + "\n"
+
+        fun manifestJson(id: String): String = """
+            {
+              "schema": 2,
+              "id": "$id",
+              "name": "S2 GL Test",
+              "version": "1.0.0",
+              "params": [
+                {
+                  "id": "pAccent",
+                  "type": "color",
+                  "label": "Accent",
+                  "default": "#7CF6FF"
+                }
+              ],
+              "paths": {
+                "high": { "shader": "paths/high.frag" },
+                "lite": { "shader": "paths/lite.frag" }
+              }
+            }
+        """.trimIndent()
+
+        // 1. Valid Schema 2 package: high uses pAccent; lite omits pAccent so W510 must point to paths/lite.frag.
+        val validVtr = writeZip(
+            File(sandboxRoot, "s2_valid_gl.vtr"),
+            linkedMapOf(
+                "manifest.json" to manifestJson("s2-valid-gl").toByteArray(Charsets.UTF_8),
+                "paths/high.frag" to highFrag.toByteArray(Charsets.UTF_8),
+                "paths/lite.frag" to validLiteFrag.toByteArray(Charsets.UTF_8),
+            ),
+        )
+        val validRes = importer.importArchive(validVtr)
+        assertTrue("Expected valid schema 2 install, got $validRes", validRes is ImportResult.Installed)
+        val installed = (validRes as ImportResult.Installed).installedPackage
+        val w510 = validRes.warnings.filter { it.code == "W510" }
+        assertEquals("Expected W510 only on paths/lite.frag, got $w510", listOf("paths/lite.frag"), w510.map { it.file })
+        assertTrue("Expected W510 message to name paths/lite.frag, got ${w510.first().message}", w510.first().message.contains("paths/lite.frag"))
+
+        val previewFile = installed.previewFile
+        assertNotNull("Auto-generated preview.webp must exist for schema 2", previewFile)
+        val previewBitmap = BitmapFactory.decodeFile(previewFile!!.absolutePath)
+        assertNotNull(previewBitmap)
+        try {
+            assertEquals(GlValidator.TRIAL_WIDTH, previewBitmap.width)
+            assertEquals(GlValidator.TRIAL_HEIGHT, previewBitmap.height)
+        } finally {
+            previewBitmap.recycle()
+        }
+        val multi = store.loadMultiPathPackage("s2-valid-gl")
+        assertNotNull(multi)
+        assertEquals(setOf(RenderPathId.HIGH, RenderPathId.LITE), multi!!.paths.keys)
+        assertFalse(paths.validatingSentinelFile.exists())
+        assertTrue(paths.stagingRootDir.listFiles().orEmpty().isEmpty())
+
+        // 2. Compile error in paths/lite.frag must fail with E401 attributed to paths/lite.frag.
+        val compileErrVtr = writeZip(
+            File(sandboxRoot, "s2_compile_err.vtr"),
+            linkedMapOf(
+                "manifest.json" to manifestJson("s2-compile-err").toByteArray(Charsets.UTF_8),
+                "paths/high.frag" to highFrag.toByteArray(Charsets.UTF_8),
+                "paths/lite.frag" to compileErrorLiteFrag.toByteArray(Charsets.UTF_8),
+            ),
+        )
+        val compileRes = importer.importArchive(compileErrVtr)
+        assertTrue("Expected E401 for broken lite shader, got $compileRes", compileRes is ImportResult.Failed)
+        val compileErr = (compileRes as ImportResult.Failed).error
+        assertEquals("E401", compileErr.code)
+        assertEquals(Stage.COMPILE, compileErr.stage)
+        assertEquals("paths/lite.frag", compileErr.file)
+        assertFalse(paths.validatingSentinelFile.exists())
+        assertTrue(paths.stagingRootDir.listFiles().orEmpty().isEmpty())
+
+        // 3. Undeclared uniform in paths/lite.frag must fail with E502 attributed to paths/lite.frag.
+        val reflectErrVtr = writeZip(
+            File(sandboxRoot, "s2_reflect_err.vtr"),
+            linkedMapOf(
+                "manifest.json" to manifestJson("s2-reflect-err").toByteArray(Charsets.UTF_8),
+                "paths/high.frag" to highFrag.toByteArray(Charsets.UTF_8),
+                "paths/lite.frag" to undeclaredUniformLiteFrag.toByteArray(Charsets.UTF_8),
+            ),
+        )
+        val reflectRes = importer.importArchive(reflectErrVtr)
+        assertTrue("Expected E502 for undeclared uniform in lite shader, got $reflectRes", reflectRes is ImportResult.Failed)
+        val reflectErr = (reflectRes as ImportResult.Failed).error
+        assertEquals("E502", reflectErr.code)
+        assertEquals(Stage.REFLECT, reflectErr.stage)
+        assertEquals("paths/lite.frag", reflectErr.file)
+        assertFalse(paths.validatingSentinelFile.exists())
+        assertTrue(paths.stagingRootDir.listFiles().orEmpty().isEmpty())
     }
 
     private fun packAssetFixture(
