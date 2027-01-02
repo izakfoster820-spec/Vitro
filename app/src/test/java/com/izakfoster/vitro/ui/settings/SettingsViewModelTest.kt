@@ -137,7 +137,18 @@ class SettingsViewModelTest {
                 thermalLevel = ThermalLevel.MODERATE,
             ),
         )
-        assertEquals(TierProfile.BALANCED, vm.uiState.value.powerDecision.effectiveTier)
+        assertEquals(TierProfile.ULTRA, vm.uiState.value.powerDecision.effectiveTier)
+        assertNull(vm.uiState.value.powerDecision.reason)
+
+        vm.updatePowerSnapshot(
+            PowerSnapshot(
+                batteryPercent = 80,
+                isCharging = true,
+                isPowerSaveMode = false,
+                thermalLevel = ThermalLevel.SEVERE,
+            ),
+        )
+        assertEquals(TierProfile.BATTERY, vm.uiState.value.powerDecision.effectiveTier)
         assertEquals(PowerGovernor.REASON_THERMAL, vm.uiState.value.powerDecision.reason)
 
         vm.setAutoBattery(false)

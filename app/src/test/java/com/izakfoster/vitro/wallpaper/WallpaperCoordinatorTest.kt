@@ -391,18 +391,34 @@ class WallpaperCoordinatorTest {
         assertNull(unchanged)
         assertEquals(initial.dispatchSeq, coordinator.currentTarget().dispatchSeq)
 
-        // Thermal MODERATE drops ULTRA -> BALANCED while keeping package & sentinel intact.
-        val thermalDrop = coordinator.onPowerSnapshot(
+        // Thermal MODERATE is ignored while autoAdaptive is OFF (unwired in Stage 2.5A).
+        val moderateIgnored = coordinator.onPowerSnapshot(
             PowerSnapshot(batteryPercent = 80, thermalLevel = ThermalLevel.MODERATE),
         )
+        assertNull(moderateIgnored)
+        assertEquals(TierProfile.ULTRA, coordinator.currentTarget().baseTier)
+        assertNull(coordinator.currentTarget().governorReason)
+
+        // Thermal SEVERE drops ULTRA -> BATTERY unconditionally while keeping package & sentinel intact.
+        val thermalDrop = coordinator.onPowerSnapshot(
+            PowerSnapshot(batteryPercent = 80, thermalLevel = ThermalLevel.SEVERE),
+        )
         assertNotNull(thermalDrop)
-        assertEquals(TierProfile.BALANCED, thermalDrop?.baseTier)
+        assertEquals(TierProfile.BATTERY, thermalDrop?.baseTier)
         assertEquals("Thermal", thermalDrop?.governorReason)
         assertEquals(snapshot.loaded, thermalDrop?.loadedPackage)
-        assertEquals(TierProfile.BALANCED, thermalDrop?.toRenderConfig(isPreview = true)?.effectiveTier)
+        assertEquals(TierProfile.BATTERY, thermalDrop?.toRenderConfig(isPreview = true)?.effectiveTier)
         assertEquals("gov-pkg", h.crashSentinel.checkForCrash()?.packageId)
 
-        // Battery <= 20% drops BALANCED -> BATTERY.
+        // Clearing thermal restores ULTRA before testing battery hysteresis.
+        val thermalCleared = coordinator.onPowerSnapshot(
+            PowerSnapshot(batteryPercent = 80, thermalLevel = ThermalLevel.NONE),
+        )
+        assertNotNull(thermalCleared)
+        assertEquals(TierProfile.ULTRA, thermalCleared?.baseTier)
+        assertNull(thermalCleared?.governorReason)
+
+        // Battery <= 20% drops ULTRA -> BATTERY.
         val batteryDrop = coordinator.onPowerSnapshot(
             PowerSnapshot(batteryPercent = 20, isCharging = false, thermalLevel = ThermalLevel.NONE),
         )

@@ -92,13 +92,37 @@ class PowerGovernorTest {
     }
 
     @Test
-    fun thermalModerateDropsOneTierAndSevereOrCriticalForceBattery() {
+    fun thermalModerateStepsDownOnlyWhenAutoAdaptiveOnAndSevereOrCriticalAlwaysForceBattery() {
         val governor = PowerGovernor()
 
+        // MODERATE + autoAdaptive = false (default and explicit) must not step down.
+        for (tier in TierProfile.entries) {
+            val defaultOff = governor.evaluate(
+                tier,
+                autoBattery = false,
+                PowerSnapshot(thermalLevel = ThermalLevel.MODERATE),
+            )
+            assertEquals(tier, defaultOff.effectiveTier)
+            assertNull(defaultOff.governorCap)
+            assertNull(defaultOff.reason)
+
+            val explicitOff = governor.evaluate(
+                tier,
+                autoBattery = false,
+                PowerSnapshot(thermalLevel = ThermalLevel.MODERATE),
+                autoAdaptive = false,
+            )
+            assertEquals(tier, explicitOff.effectiveTier)
+            assertNull(explicitOff.governorCap)
+            assertNull(explicitOff.reason)
+        }
+
+        // MODERATE + autoAdaptive = true steps down one tier.
         val moderateUltra = governor.evaluate(
             TierProfile.ULTRA,
             autoBattery = false,
             PowerSnapshot(thermalLevel = ThermalLevel.MODERATE),
+            autoAdaptive = true,
         )
         assertEquals(TierProfile.BALANCED, moderateUltra.effectiveTier)
         assertEquals(TierProfile.BALANCED, moderateUltra.governorCap)
@@ -108,41 +132,89 @@ class PowerGovernorTest {
             TierProfile.BALANCED,
             autoBattery = false,
             PowerSnapshot(thermalLevel = ThermalLevel.MODERATE),
+            autoAdaptive = true,
         )
         assertEquals(TierProfile.BATTERY, moderateBalanced.effectiveTier)
+        assertEquals(TierProfile.BATTERY, moderateBalanced.governorCap)
         assertEquals(PowerGovernor.REASON_THERMAL, moderateBalanced.reason)
 
         val moderateBattery = governor.evaluate(
             TierProfile.BATTERY,
             autoBattery = false,
             PowerSnapshot(thermalLevel = ThermalLevel.MODERATE),
+            autoAdaptive = true,
         )
         assertEquals(TierProfile.BATTERY, moderateBattery.effectiveTier)
+        assertEquals(TierProfile.BATTERY, moderateBattery.governorCap)
         assertEquals(PowerGovernor.REASON_THERMAL, moderateBattery.reason)
 
-        val severe = governor.evaluate(
-            TierProfile.ULTRA,
-            autoBattery = false,
-            PowerSnapshot(thermalLevel = ThermalLevel.SEVERE),
-        )
-        assertEquals(TierProfile.BATTERY, severe.effectiveTier)
-        assertEquals(PowerGovernor.REASON_THERMAL, severe.reason)
+        // SEVERE and CRITICAL override unconditionally regardless of autoAdaptive.
+        for (adaptive in listOf(false, true)) {
+            for (level in listOf(ThermalLevel.SEVERE, ThermalLevel.CRITICAL)) {
+                val decision = governor.evaluate(
+                    TierProfile.ULTRA,
+                    autoBattery = false,
+                    PowerSnapshot(thermalLevel = level),
+                    autoAdaptive = adaptive,
+                )
+                assertEquals(TierProfile.BATTERY, decision.effectiveTier)
+                assertEquals(TierProfile.BATTERY, decision.governorCap)
+                assertEquals(PowerGovernor.REASON_THERMAL, decision.reason)
+            }
 
-        val critical = governor.evaluate(
-            TierProfile.ULTRA,
-            autoBattery = false,
-            PowerSnapshot(thermalLevel = ThermalLevel.CRITICAL),
-        )
-        assertEquals(TierProfile.BATTERY, critical.effectiveTier)
-        assertEquals(PowerGovernor.REASON_THERMAL, critical.reason)
+            // LIGHT has no effect regardless of autoAdaptive.
+            val light = governor.evaluate(
+                TierProfile.ULTRA,
+                autoBattery = false,
+                PowerSnapshot(thermalLevel = ThermalLevel.LIGHT),
+                autoAdaptive = adaptive,
+            )
+            assertEquals(TierProfile.ULTRA, light.effectiveTier)
+            assertNull(light.governorCap)
+            assertNull(light.reason)
+        }
+    }
 
-        val light = governor.evaluate(
+    @Test
+    fun autoBatteryAndThermalModerateActIndependently() {
+        val governor = PowerGovernor()
+
+        val batteryWithModerateOff = governor.evaluate(
             TierProfile.ULTRA,
-            autoBattery = false,
-            PowerSnapshot(thermalLevel = ThermalLevel.LIGHT),
+            autoBattery = true,
+            PowerSnapshot(batteryPercent = 15, isCharging = false, thermalLevel = ThermalLevel.MODERATE),
+            autoAdaptive = false,
         )
-        assertEquals(TierProfile.ULTRA, light.effectiveTier)
-        assertNull(light.reason)
+        assertEquals(TierProfile.BATTERY, batteryWithModerateOff.effectiveTier)
+        assertEquals("Auto: battery 15%", batteryWithModerateOff.reason)
+
+        val batteryWithModerateOn = governor.evaluate(
+            TierProfile.ULTRA,
+            autoBattery = true,
+            PowerSnapshot(batteryPercent = 15, isCharging = false, thermalLevel = ThermalLevel.MODERATE),
+            autoAdaptive = true,
+        )
+        assertEquals(TierProfile.BATTERY, batteryWithModerateOn.effectiveTier)
+        assertEquals("Auto: battery 15%", batteryWithModerateOn.reason)
+
+        val batteryReleasedModerateOn = governor.evaluate(
+            TierProfile.ULTRA,
+            autoBattery = true,
+            PowerSnapshot(batteryPercent = 80, isCharging = false, thermalLevel = ThermalLevel.MODERATE),
+            autoAdaptive = true,
+        )
+        assertEquals(TierProfile.BALANCED, batteryReleasedModerateOn.effectiveTier)
+        assertEquals(PowerGovernor.REASON_THERMAL, batteryReleasedModerateOn.reason)
+
+        val batteryReleasedModerateOff = governor.evaluate(
+            TierProfile.ULTRA,
+            autoBattery = true,
+            PowerSnapshot(batteryPercent = 80, isCharging = false, thermalLevel = ThermalLevel.MODERATE),
+            autoAdaptive = false,
+        )
+        assertEquals(TierProfile.ULTRA, batteryReleasedModerateOff.effectiveTier)
+        assertNull(batteryReleasedModerateOff.governorCap)
+        assertNull(batteryReleasedModerateOff.reason)
     }
 
     @Test

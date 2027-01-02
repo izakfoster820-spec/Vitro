@@ -5,6 +5,7 @@ import com.izakfoster.vitro.core.AtomicFile
 import com.izakfoster.vitro.core.VitroActions
 import com.izakfoster.vitro.core.VitroJson
 import com.izakfoster.vitro.core.VitroPaths
+import com.izakfoster.vitro.gl.PathPreference
 import com.izakfoster.vitro.gl.TierProfile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -20,6 +21,8 @@ data class VitroSettings(
     val autoBattery: Boolean = true,
     val gyroSensitivity: Float = 1.0f,
     val launcherScroll: Boolean = true,
+    val autoAdaptive: Boolean = false,
+    val preferredPath: PathPreference = PathPreference.AUTO,
 ) {
     companion object {
         val DEFAULT: VitroSettings = VitroSettings()

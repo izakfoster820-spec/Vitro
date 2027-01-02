@@ -300,6 +300,168 @@ class SelectionPolicyTest {
         assertEquals(first, second)
     }
 
+    @Test
+    fun exhaustivePreferenceHealthThermalBatteryAdaptiveMatrix() {
+        val statusCases = listOf(
+            Triple(RuntimeHealthStatus.UNKNOWN, false, false),
+            Triple(RuntimeHealthStatus.HEALTHY, false, false),
+            Triple(RuntimeHealthStatus.NEUTRAL, false, false),
+            Triple(RuntimeHealthStatus.DEGRADED, false, false),
+            Triple(RuntimeHealthStatus.HEALTHY, true, false),  // runtimeSticky remains active
+            Triple(RuntimeHealthStatus.HEALTHY, false, true),  // thermal cooldown/verification active
+            Triple(RuntimeHealthStatus.HEALTHY, true, true),   // mixed runtimeSticky + thermal active
+        )
+
+        var combinationsChecked = 0
+        for (pref in PathPreference.entries) {
+            for (tier in TierProfile.entries) {
+                for ((status, sticky, thermalActive) in statusCases) {
+                    for (thermal in ThermalLevel.entries) {
+                        for (autoBattery in listOf(false, true)) {
+                            for (batteryConstrained in listOf(false, true)) {
+                                for (autoAdaptive in listOf(false, true)) {
+                                    for (safety in listOf(false, true)) {
+                                        val input = SelectionInput(
+                                            pkg = schema2Pkg,
+                                            selectedTier = tier,
+                                            preferredPath = pref,
+                                            runtimeHealth = RuntimeHealth(
+                                                thermalLevel = thermal,
+                                                batteryConstrained = batteryConstrained,
+                                                technicalSafetyActive = safety,
+                                                status = status,
+                                                runtimeDegradedSticky = sticky,
+                                                thermalDegradedActive = thermalActive,
+                                            ),
+                                            policyFlags = PolicyFlags(
+                                                autoBattery = autoBattery,
+                                                autoAdaptive = autoAdaptive,
+                                            ),
+                                        )
+                                        val resolved = resolveOrFail(input)
+                                        combinationsChecked++
+
+                                        val severe = thermal == ThermalLevel.SEVERE || thermal == ThermalLevel.CRITICAL
+                                        val mandatoryOverride = safety || severe
+                                        val moderateAdaptive = autoAdaptive && thermal == ThermalLevel.MODERATE
+                                        val runtimeAdaptive = autoAdaptive && (status == RuntimeHealthStatus.DEGRADED || sticky)
+                                        val thermalCooldownAdaptive = autoAdaptive && thermalActive
+                                        val batteryCap = autoBattery && batteryConstrained
+
+                                        // Expected Tier ceiling (strictly orthogonal to Path)
+                                        val expectedTier = when {
+                                            mandatoryOverride || batteryCap -> TierProfile.BATTERY
+                                            moderateAdaptive -> when (tier) {
+                                                TierProfile.ULTRA -> TierProfile.BALANCED
+                                                TierProfile.BALANCED, TierProfile.BATTERY -> TierProfile.BATTERY
+                                            }
+                                            else -> tier
+                                        }
+                                        assertEquals("Tier mismatch for $input", expectedTier, resolved.effectiveTier)
+
+                                        // Expected Path
+                                        val expectedPath = when {
+                                            mandatoryOverride -> RenderPathId.LITE
+                                            pref == PathPreference.LITE -> RenderPathId.LITE
+                                            pref == PathPreference.HIGH ->
+                                                if (moderateAdaptive || runtimeAdaptive || thermalCooldownAdaptive) {
+                                                    RenderPathId.LITE
+                                                } else {
+                                                    RenderPathId.HIGH
+                                                }
+                                            else -> // AUTO evaluates initial Path against selectedTier, NOT effectiveTier
+                                                if (tier == TierProfile.BATTERY || moderateAdaptive || runtimeAdaptive || thermalCooldownAdaptive) {
+                                                    RenderPathId.LITE
+                                                } else {
+                                                    RenderPathId.HIGH
+                                                }
+                                        }
+                                        assertEquals("Path mismatch for $input", expectedPath, resolved.selectedPath)
+
+                                        // Priority invariant: safety > severe > battery > moderate > runtime > thermalCooldown > null
+                                        if (safety) {
+                                            assertEquals(SelectionOverrideReason.TECHNICAL_SAFETY, resolved.overrideReason)
+                                        } else if (severe) {
+                                            assertEquals(SelectionOverrideReason.THERMAL_SEVERE, resolved.overrideReason)
+                                        }
+                                        if (pref == PathPreference.LITE) {
+                                            assertEquals("LITE must never promote to HIGH for $input", RenderPathId.LITE, resolved.selectedPath)
+                                        }
+                                        if (thermal == ThermalLevel.LIGHT && !mandatoryOverride && !batteryCap && !runtimeAdaptive && !thermalCooldownAdaptive) {
+                                            assertEquals("LIGHT must not alter Tier for $input", tier, resolved.effectiveTier)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(3 * 3 * 7 * 5 * 2 * 2 * 2 * 2, combinationsChecked)
+    }
+
+    @Test
+    fun highAutoAdaptiveAndMixedDegradationBehaveDeterministically() {
+        // HIGH + autoAdaptive OFF stays HIGH even with DEGRADED, sticky, thermalActive, and MODERATE.
+        val highLocked = resolveOrFail(
+            SelectionInput(
+                pkg = schema2Pkg,
+                selectedTier = TierProfile.ULTRA,
+                preferredPath = PathPreference.HIGH,
+                runtimeHealth = RuntimeHealth(
+                    thermalLevel = ThermalLevel.MODERATE,
+                    batteryConstrained = true,
+                    status = RuntimeHealthStatus.DEGRADED,
+                    runtimeDegradedSticky = true,
+                    thermalDegradedActive = true,
+                ),
+                policyFlags = PolicyFlags(autoBattery = true, autoAdaptive = false),
+            ),
+        )
+        assertEquals(TierProfile.BATTERY, highLocked.effectiveTier)
+        assertEquals(RenderPathId.HIGH, highLocked.selectedPath)
+        assertEquals(SelectionOverrideReason.AUTO_BATTERY_TIER_CAP, highLocked.overrideReason)
+
+        // Mixed runtime sticky + thermal recovered (thermalLevel = NONE, thermalDegradedActive = false) stays LITE.
+        val mixedAfterThermalRecovery = resolveOrFail(
+            SelectionInput(
+                pkg = schema2Pkg,
+                selectedTier = TierProfile.ULTRA,
+                preferredPath = PathPreference.HIGH,
+                runtimeHealth = RuntimeHealth(
+                    thermalLevel = ThermalLevel.NONE,
+                    status = RuntimeHealthStatus.HEALTHY,
+                    runtimeDegradedSticky = true,
+                    thermalDegradedActive = false,
+                ),
+                policyFlags = PolicyFlags(autoBattery = false, autoAdaptive = true),
+            ),
+        )
+        assertEquals(TierProfile.ULTRA, mixedAfterThermalRecovery.effectiveTier)
+        assertEquals(RenderPathId.LITE, mixedAfterThermalRecovery.selectedPath)
+        assertEquals(SelectionOverrideReason.RUNTIME_HEALTH_ADAPTIVE, mixedAfterThermalRecovery.overrideReason)
+
+        // LITE never promotes to HIGH even when healthy and Auto Adaptive ON/OFF.
+        for (adaptive in listOf(false, true)) {
+            val liteFixed = resolveOrFail(
+                SelectionInput(
+                    pkg = schema2Pkg,
+                    selectedTier = TierProfile.ULTRA,
+                    preferredPath = PathPreference.LITE,
+                    runtimeHealth = RuntimeHealth(
+                        thermalLevel = ThermalLevel.NONE,
+                        status = RuntimeHealthStatus.HEALTHY,
+                    ),
+                    policyFlags = PolicyFlags(autoBattery = false, autoAdaptive = adaptive),
+                ),
+            )
+            assertEquals(RenderPathId.LITE, liteFixed.selectedPath)
+            assertEquals(TierProfile.ULTRA, liteFixed.effectiveTier)
+            assertNull(liteFixed.overrideReason)
+        }
+    }
+
     private fun resolveOrFail(input: SelectionInput): ResolvedRenderConfig {
         val res = SelectionPolicy.resolve(input)
         assertTrue("Expected Resolved, got $res", res is SelectionResult.Resolved)

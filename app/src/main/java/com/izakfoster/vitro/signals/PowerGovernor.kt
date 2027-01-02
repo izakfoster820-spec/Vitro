@@ -51,6 +51,7 @@ class PowerGovernor {
         userTier: TierProfile,
         autoBattery: Boolean,
         snapshot: PowerSnapshot,
+        autoAdaptive: Boolean = false,
     ): PowerDecision {
         if (!autoBattery) {
             batteryLowLatched = false
@@ -70,10 +71,14 @@ class PowerGovernor {
 
         val thermalCap: TierProfile? = when (snapshot.thermalLevel) {
             ThermalLevel.SEVERE, ThermalLevel.CRITICAL -> TierProfile.BATTERY
-            ThermalLevel.MODERATE -> when (userTier) {
-                TierProfile.ULTRA -> TierProfile.BALANCED
-                TierProfile.BALANCED -> TierProfile.BATTERY
-                TierProfile.BATTERY -> TierProfile.BATTERY
+            ThermalLevel.MODERATE -> if (autoAdaptive) {
+                when (userTier) {
+                    TierProfile.ULTRA -> TierProfile.BALANCED
+                    TierProfile.BALANCED -> TierProfile.BATTERY
+                    TierProfile.BATTERY -> TierProfile.BATTERY
+                }
+            } else {
+                null
             }
             ThermalLevel.NONE, ThermalLevel.LIGHT -> null
         }

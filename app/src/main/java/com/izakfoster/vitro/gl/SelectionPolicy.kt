@@ -5,6 +5,7 @@ import com.izakfoster.vitro.pkg.model.MultiPathPackage
 import com.izakfoster.vitro.pkg.model.QualityMode
 import com.izakfoster.vitro.pkg.model.RenderPathId
 import com.izakfoster.vitro.signals.ThermalLevel
+import kotlinx.serialization.Serializable
 
 /**
  * Pure JVM device capabilities consumed by [SelectionPolicy].
@@ -18,6 +19,7 @@ data class DeviceCapabilities(
     val isSoftwareRenderer: Boolean = false,
 )
 
+@Serializable
 enum class PathPreference {
     AUTO,
     HIGH,
@@ -29,10 +31,20 @@ data class PolicyFlags(
     val autoAdaptive: Boolean = false,
 )
 
+enum class RuntimeHealthStatus {
+    UNKNOWN,
+    HEALTHY,
+    NEUTRAL,
+    DEGRADED,
+}
+
 data class RuntimeHealth(
     val thermalLevel: ThermalLevel = ThermalLevel.NONE,
     val batteryConstrained: Boolean = false,
     val technicalSafetyActive: Boolean = false,
+    val status: RuntimeHealthStatus = RuntimeHealthStatus.UNKNOWN,
+    val runtimeDegradedSticky: Boolean = false,
+    val thermalDegradedActive: Boolean = false,
 )
 
 data class SelectionInput(
@@ -69,10 +81,42 @@ sealed interface SelectionResult {
  *    and never changes the selected Path.
  * 3. Thermal `MODERATE` influences adaptation only when `autoAdaptive` is ON.
  * 4. Thermal `LIGHT` never triggers adaptation.
+ * 5. RuntimeHealth adaptation respects `autoAdaptive`, and `PathPreference.LITE` is never
+ *    promoted to `HIGH` by adaptive behavior.
+ * 6. `PathPreference.AUTO` evaluates its initial Path decision against `selectedTier`,
+ *    not `effectiveTier`.
  *
  * GPU pass milliseconds and Studio Preview measurements are intentionally not inputs.
  */
 object SelectionPolicy {
+
+    /**
+     * Resolves the effective [TierProfile] ceiling independently from Path selection.
+     * Shared by [resolve] and [AdaptiveController] as the single source of truth.
+     */
+    fun resolveEffectiveTier(
+        selectedTier: TierProfile,
+        runtimeHealth: RuntimeHealth,
+        policyFlags: PolicyFlags,
+    ): TierProfile {
+        val severeThermal = runtimeHealth.thermalLevel == ThermalLevel.SEVERE ||
+            runtimeHealth.thermalLevel == ThermalLevel.CRITICAL
+        val safetyOverride = runtimeHealth.technicalSafetyActive || severeThermal
+        val autoBatteryCap = policyFlags.autoBattery && runtimeHealth.batteryConstrained
+        val moderateThermalAdaptive = policyFlags.autoAdaptive &&
+            runtimeHealth.thermalLevel == ThermalLevel.MODERATE
+
+        val safetyTierCap: TierProfile? = if (safetyOverride) TierProfile.BATTERY else null
+        val batteryTierCap: TierProfile? = if (autoBatteryCap) TierProfile.BATTERY else null
+        val moderateTierCap: TierProfile? = if (moderateThermalAdaptive) {
+            stepDownOneTier(selectedTier)
+        } else {
+            null
+        }
+
+        val lowestCap = listOfNotNull(safetyTierCap, batteryTierCap, moderateTierCap).minOrNull()
+        return if (lowestCap != null) minOf(selectedTier, lowestCap) else selectedTier
+    }
 
     fun resolve(input: SelectionInput): SelectionResult {
         if (!input.capabilities.supportsGlEs30 || input.capabilities.maxTextureSize <= 0) {
@@ -102,21 +146,32 @@ object SelectionPolicy {
         val autoBatteryCap = input.policyFlags.autoBattery && input.runtimeHealth.batteryConstrained
         val moderateThermalAdaptive = input.policyFlags.autoAdaptive &&
             input.runtimeHealth.thermalLevel == ThermalLevel.MODERATE
+        val thermalCooldownAdaptive = input.policyFlags.autoAdaptive &&
+            input.runtimeHealth.thermalDegradedActive
+        val runtimeHealthAdaptive = input.policyFlags.autoAdaptive &&
+            (input.runtimeHealth.status == RuntimeHealthStatus.DEGRADED ||
+                input.runtimeHealth.runtimeDegradedSticky)
+        val adaptivePrefersLite = moderateThermalAdaptive ||
+            runtimeHealthAdaptive ||
+            thermalCooldownAdaptive
 
-        val safetyTierCap: TierProfile? = if (safetyOverride) TierProfile.BATTERY else null
         val batteryTierCap: TierProfile? = if (autoBatteryCap) TierProfile.BATTERY else null
         val moderateTierCap: TierProfile? = if (moderateThermalAdaptive) {
             stepDownOneTier(input.selectedTier)
         } else {
             null
         }
-
-        val lowestCap = listOfNotNull(safetyTierCap, batteryTierCap, moderateTierCap).minOrNull()
-        val effectiveTier = if (lowestCap != null) minOf(input.selectedTier, lowestCap) else input.selectedTier
+        val effectiveTier = resolveEffectiveTier(
+            selectedTier = input.selectedTier,
+            runtimeHealth = input.runtimeHealth,
+            policyFlags = input.policyFlags,
+        )
 
         // 2. Resolve Path (Auto Battery must NEVER change the selected Path).
         var pathUnavailable = false
         var pathAdaptedByModerateThermal = false
+        var pathAdaptedByRuntimeHealth = false
+        var pathAdaptedByThermalCooldown = false
         var pathAdaptedBySoftwareRenderer = false
 
         val chosenPath = if (validPaths.size == 1) {
@@ -140,8 +195,12 @@ object SelectionPolicy {
                     }
 
                     PathPreference.HIGH -> {
-                        if (moderateThermalAdaptive && validPaths.containsKey(RenderPathId.LITE)) {
-                            pathAdaptedByModerateThermal = true
+                        if (adaptivePrefersLite && validPaths.containsKey(RenderPathId.LITE)) {
+                            when {
+                                moderateThermalAdaptive -> pathAdaptedByModerateThermal = true
+                                runtimeHealthAdaptive -> pathAdaptedByRuntimeHealth = true
+                                thermalCooldownAdaptive -> pathAdaptedByThermalCooldown = true
+                            }
                             validPaths.getValue(RenderPathId.LITE)
                         } else {
                             validPaths[RenderPathId.HIGH] ?: run {
@@ -156,12 +215,15 @@ object SelectionPolicy {
                         // capping effectiveTier to BATTERY never flips AUTO from HIGH to LITE.
                         val softwarePrefersLite = input.capabilities.isSoftwareRenderer
                         val tierPrefersLite = input.selectedTier == TierProfile.BATTERY
-                        val preferLite = softwarePrefersLite || moderateThermalAdaptive || tierPrefersLite
+                        val preferLite = tierPrefersLite || softwarePrefersLite || adaptivePrefersLite
                         if (preferLite && validPaths.containsKey(RenderPathId.LITE)) {
-                            if (moderateThermalAdaptive && !softwarePrefersLite && !tierPrefersLite) {
-                                pathAdaptedByModerateThermal = true
-                            } else if (softwarePrefersLite && !tierPrefersLite) {
-                                pathAdaptedBySoftwareRenderer = true
+                            if (!tierPrefersLite) {
+                                when {
+                                    moderateThermalAdaptive -> pathAdaptedByModerateThermal = true
+                                    runtimeHealthAdaptive -> pathAdaptedByRuntimeHealth = true
+                                    thermalCooldownAdaptive -> pathAdaptedByThermalCooldown = true
+                                    softwarePrefersLite -> pathAdaptedBySoftwareRenderer = true
+                                }
                             }
                             validPaths.getValue(RenderPathId.LITE)
                         } else {
@@ -189,6 +251,8 @@ object SelectionPolicy {
                 SelectionOverrideReason.AUTO_BATTERY_TIER_CAP
             moderateThermalAdaptive && (effectiveTier < input.selectedTier || pathAdaptedByModerateThermal) ->
                 SelectionOverrideReason.THERMAL_MODERATE_ADAPTIVE
+            pathAdaptedByRuntimeHealth -> SelectionOverrideReason.RUNTIME_HEALTH_ADAPTIVE
+            pathAdaptedByThermalCooldown -> SelectionOverrideReason.THERMAL_MODERATE_ADAPTIVE
             pathAdaptedBySoftwareRenderer -> SelectionOverrideReason.CONSTRAINED_DEVICE
             pathUnavailable -> SelectionOverrideReason.REQUESTED_PATH_UNAVAILABLE
             else -> null
