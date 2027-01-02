@@ -1,6 +1,11 @@
 package com.izakfoster.vitro.gl
 
 import android.opengl.GLES30
+import com.izakfoster.vitro.BuildConfig
+import com.izakfoster.vitro.core.Clock
+import com.izakfoster.vitro.core.SystemClock
+import com.izakfoster.vitro.debug.CompileTraceContext
+import com.izakfoster.vitro.debug.Stage23bExperimentLogger
 import com.izakfoster.vitro.pkg.model.ParamValue
 import com.izakfoster.vitro.signals.UniformInputs
 
@@ -98,18 +103,63 @@ class SceneProgram private constructor(
     companion object {
         fun fromProgram(program: ShaderProgram): SceneProgram = SceneProgram(program)
 
-        fun compile(fragSource: String): Result {
-            return when (val compiled = ShaderProgram.compile(fragSource)) {
-                is ShaderCompileResult.Success -> Result.Success(SceneProgram(compiled.program))
-                is ShaderCompileResult.CompileError -> Result.Error(
-                    stage = compiled.stage.name,
-                    log = compiled.log,
-                )
-                is ShaderCompileResult.LinkError -> Result.Error(
-                    stage = "LINK",
-                    log = compiled.log,
-                )
+        fun compile(
+            fragSource: String,
+            compileContext: CompileTraceContext? = null,
+            clock: Clock = SystemClock,
+        ): Result {
+            val traceContext = if (BuildConfig.DEBUG) {
+                compileContext ?: Stage23bExperimentLogger.untrackedCompileContext()
+            } else {
+                null
             }
+            val startMonoNanos = if (traceContext != null) {
+                Stage23bExperimentLogger.logCompileStart(traceContext, clock = clock)
+            } else {
+                0L
+            }
+            val result = try {
+                when (val compiled = ShaderProgram.compile(fragSource)) {
+                    is ShaderCompileResult.Success -> Result.Success(SceneProgram(compiled.program))
+                    is ShaderCompileResult.CompileError -> Result.Error(
+                        stage = compiled.stage.name,
+                        log = compiled.log,
+                    )
+                    is ShaderCompileResult.LinkError -> Result.Error(
+                        stage = "LINK",
+                        log = compiled.log,
+                    )
+                }
+            } catch (t: Throwable) {
+                if (traceContext != null) {
+                    Stage23bExperimentLogger.logCompileEnd(
+                        ctx = traceContext,
+                        startMonoNanos = startMonoNanos,
+                        success = false,
+                        errorStage = t::class.java.simpleName,
+                        clock = clock,
+                    )
+                }
+                throw t
+            }
+            if (traceContext != null) {
+                when (result) {
+                    is Result.Success -> Stage23bExperimentLogger.logCompileEnd(
+                        ctx = traceContext,
+                        startMonoNanos = startMonoNanos,
+                        success = true,
+                        clock = clock,
+                    )
+                    is Result.Error -> Stage23bExperimentLogger.logCompileEnd(
+                        ctx = traceContext,
+                        startMonoNanos = startMonoNanos,
+                        success = false,
+                        errorStage = result.stage,
+                        clock = clock,
+                    )
+                }
+            }
+            return result
         }
     }
 

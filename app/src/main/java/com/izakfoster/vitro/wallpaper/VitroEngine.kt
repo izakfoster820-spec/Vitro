@@ -10,9 +10,12 @@ import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
 import java.util.concurrent.atomic.AtomicReference
+import com.izakfoster.vitro.BuildConfig
 import com.izakfoster.vitro.core.Clock
 import com.izakfoster.vitro.core.SystemClock
 import com.izakfoster.vitro.data.VitroSettings
+import com.izakfoster.vitro.debug.Stage23bExperimentLogger
+import com.izakfoster.vitro.debug.Stage23bLifecycleTracker
 import com.izakfoster.vitro.gl.DefaultGlCapsProvider
 import com.izakfoster.vitro.gl.RenderConfig
 import com.izakfoster.vitro.gl.RenderThread
@@ -91,6 +94,7 @@ class VitroEngine(
     private var screenInteractive: Boolean = powerManager?.isInteractive ?: true
 
     private var renderThread: RenderThread? = null
+    private var experimentTracker: Stage23bLifecycleTracker? = null
     private var attachedSurface: Surface? = null
     private var surfaceAttached: Boolean = false
     private var surfaceValid: Boolean = false
@@ -132,8 +136,24 @@ class VitroEngine(
 
         override fun onScreenOn(keyguardLocked: Boolean) {
             runCatching {
+                val interactive: Boolean
+                val visible: Boolean
+                val surfaceOk: Boolean
                 synchronized(gateLock) {
                     screenInteractive = true
+                    interactive = true
+                    visible = engineVisible
+                    surfaceOk = surfaceValid
+                }
+                if (BuildConfig.DEBUG) {
+                    experimentTracker?.onLifecycleEvent(
+                        eventType = "SCREEN_ON",
+                        visible = visible,
+                        screenInteractive = interactive,
+                        surfaceValid = surfaceOk,
+                        gateOpen = lastGateOpen,
+                        detail = "keyguardLocked=$keyguardLocked",
+                    )
                 }
                 if (!isPreviewCached) {
                     lockSignal?.screenOn(keyguardLocked)
@@ -146,8 +166,21 @@ class VitroEngine(
 
         override fun onScreenOff() {
             runCatching {
+                val visible: Boolean
+                val surfaceOk: Boolean
                 synchronized(gateLock) {
                     screenInteractive = false
+                    visible = engineVisible
+                    surfaceOk = surfaceValid
+                }
+                if (BuildConfig.DEBUG) {
+                    experimentTracker?.onLifecycleEvent(
+                        eventType = "SCREEN_OFF",
+                        visible = visible,
+                        screenInteractive = false,
+                        surfaceValid = surfaceOk,
+                        gateOpen = lastGateOpen,
+                    )
                 }
                 if (!isPreviewCached) {
                     lockSignal?.screenOff()
@@ -160,6 +193,15 @@ class VitroEngine(
 
         override fun onUserPresent() {
             runCatching {
+                if (BuildConfig.DEBUG) {
+                    experimentTracker?.onLifecycleEvent(
+                        eventType = "USER_PRESENT",
+                        visible = engineVisible,
+                        screenInteractive = screenInteractive,
+                        surfaceValid = surfaceValid,
+                        gateOpen = lastGateOpen,
+                    )
+                }
                 if (!isPreviewCached) {
                     lockSignal?.userPresent()
                 }
@@ -194,6 +236,16 @@ class VitroEngine(
             lockSignal = LockSignal(clock = clock, initialState = initialLockState)
 
             val role = if (isPreviewCached) "Preview" else "Live"
+            val sourceName = if (isPreviewCached) "WallpaperPreview" else "Live"
+            val tracker = if (BuildConfig.DEBUG) {
+                Stage23bLifecycleTracker(
+                    sessionId = Stage23bExperimentLogger.newSessionId(sourceName, "e$engineId"),
+                    source = sourceName,
+                    clock = clock,
+                ).also { experimentTracker = it }
+            } else {
+                null
+            }
             val refreshSource = displayRefreshRateSource
                 ?: com.izakfoster.vitro.gl.AndroidDisplayRefreshRateSource.fromContext(appContext)
             val thread = RenderThread(
@@ -201,10 +253,23 @@ class VitroEngine(
                 caps = DefaultGlCapsProvider,
                 clock = clock,
                 displayRefreshRateSource = refreshSource,
+                thermalStatusProvider = session::currentThermalStatus,
+                experimentTracker = tracker,
             )
             thread.inputSampler = ::sampleInputsOnRenderThread
             thread.onColorSampled = ::handleColorSampleOnRenderThread
             renderThread = thread
+
+            if (BuildConfig.DEBUG) {
+                tracker?.onLifecycleEvent(
+                    eventType = "ENGINE_CREATE",
+                    visible = engineVisible,
+                    screenInteractive = screenInteractive,
+                    surfaceValid = surfaceValid,
+                    gateOpen = lastGateOpen,
+                    detail = "engineId=$engineId,isPreview=$isPreviewCached",
+                )
+            }
 
             engineScope.launch {
                 thread.stats.collect { stats ->
@@ -274,13 +339,29 @@ class VitroEngine(
 
     fun onVisibilityChanged(visible: Boolean) {
         runCatching {
+            val interactive: Boolean
+            val surfaceOk: Boolean
             synchronized(gateLock) {
                 engineVisible = visible
                 if (visible && (powerManager?.isInteractive == true)) {
                     screenInteractive = true
                 }
+                interactive = screenInteractive && (powerManager?.isInteractive ?: true)
+                surfaceOk = surfaceValid
+            }
+            if (BuildConfig.DEBUG) {
+                experimentTracker?.updateReportedVisibility(visible)
             }
             updateRenderGate()
+            if (BuildConfig.DEBUG) {
+                experimentTracker?.onVisibilityChanged(
+                    visible = visible,
+                    screenInteractive = interactive,
+                    surfaceValid = surfaceOk,
+                    gateOpen = lastGateOpen,
+                    reason = "ENGINE_VISIBILITY_CALLBACK",
+                )
+            }
             if (visible && !isPreviewCached) {
                 lockSignal?.keyguardLocked(keyguardLockedProvider())
             }
@@ -341,6 +422,10 @@ class VitroEngine(
             renderThread?.onColorSampled = null
             renderThread?.release()
             renderThread = null
+            if (BuildConfig.DEBUG) {
+                experimentTracker?.onHostDestroyed("ENGINE_DESTROY")
+            }
+            experimentTracker = null
             attachedSurface = null
             surfaceAttached = false
             surfaceValid = false
@@ -354,9 +439,13 @@ class VitroEngine(
         val transitionToOpen: Boolean
         val transitionToClosed: Boolean
         val interactive: Boolean
+        val visible: Boolean
+        val surfaceOk: Boolean
         val rt: RenderThread?
         synchronized(gateLock) {
             interactive = screenInteractive && (powerManager?.isInteractive ?: true)
+            visible = engineVisible
+            surfaceOk = surfaceValid
             open = !destroyed && engineVisible && interactive && surfaceValid
             transitionToOpen = open && !lastGateOpen
             transitionToClosed = !open && lastGateOpen
@@ -366,6 +455,14 @@ class VitroEngine(
         }
 
         if (transitionToOpen) {
+            if (BuildConfig.DEBUG) {
+                experimentTracker?.onEngineGateTransition(
+                    open = true,
+                    visible = visible,
+                    screenInteractive = interactive,
+                    surfaceValid = surfaceOk,
+                )
+            }
             lastKeyguardPollNanos = Long.MIN_VALUE
             displayRotation = displayRotationProvider()
             if (!isPreviewCached) {
@@ -376,6 +473,14 @@ class VitroEngine(
             scrollSmoother.resetClock()
             session.requestGateOpenCheck()
         } else if (transitionToClosed) {
+            if (BuildConfig.DEBUG) {
+                experimentTracker?.onEngineGateTransition(
+                    open = false,
+                    visible = visible,
+                    screenInteractive = interactive,
+                    surfaceValid = surfaceOk,
+                )
+            }
             lockSignal?.visible(false)
             if (!interactive && !isPreviewCached) {
                 lockSignal?.screenOff()

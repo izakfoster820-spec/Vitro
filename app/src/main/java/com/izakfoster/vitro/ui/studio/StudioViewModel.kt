@@ -9,6 +9,7 @@ import android.view.Surface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.izakfoster.vitro.BuildConfig
 import com.izakfoster.vitro.core.Clock
 import com.izakfoster.vitro.core.SystemClock
 import com.izakfoster.vitro.data.ActiveConfig
@@ -17,6 +18,8 @@ import com.izakfoster.vitro.data.PresetStore
 import com.izakfoster.vitro.data.SettingsStore
 import com.izakfoster.vitro.data.UserPreset
 import com.izakfoster.vitro.data.ValueResolver
+import com.izakfoster.vitro.debug.Stage23bExperimentLogger
+import com.izakfoster.vitro.debug.Stage23bLifecycleTracker
 import com.izakfoster.vitro.gl.FrameStats
 import com.izakfoster.vitro.gl.RenderConfig
 import com.izakfoster.vitro.gl.RenderThread
@@ -250,6 +253,7 @@ class StudioViewModel(
     private val onDisplayIdChanged: (Int) -> Unit = {},
     private val clock: Clock = SystemClock,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val experimentTracker: Stage23bLifecycleTracker? = null,
 ) : ViewModel() {
 
     private val lockSignal = LockSignal(clock = clock, initialState = LockState.Unlocked)
@@ -427,6 +431,15 @@ class StudioViewModel(
         lockSignal.visible(resumed)
         if (!resumed) {
             springPhysics.reset()
+        }
+        if (BuildConfig.DEBUG) {
+            experimentTracker?.onVisibilityChanged(
+                visible = resumed,
+                screenInteractive = null,
+                surfaceValid = null,
+                gateOpen = resumed,
+                reason = if (resumed) "STUDIO_RESUME" else "STUDIO_PAUSE",
+            )
         }
         previewRenderer.setGate(resumed)
         motionController.setActive(resumed && currentGyroSensitivity > 0f)
@@ -821,6 +834,9 @@ class StudioViewModel(
             powerObserver.close()
         }
         previewRenderer.release()
+        if (BuildConfig.DEBUG) {
+            experimentTracker?.onHostDestroyed("STUDIO_CLEARED")
+        }
     }
 
     private data class LoadedStudioData(
@@ -973,16 +989,26 @@ class StudioViewModel(
                         initialDisplayId = initialDisplayId,
                         onDisplayChanged = { renderThread.refreshDisplayRefreshRate() },
                     )
+                    val powerSource = PowerSource(context = appContext)
+                    val studioTracker = if (BuildConfig.DEBUG) {
+                        Stage23bLifecycleTracker(
+                            sessionId = Stage23bExperimentLogger.newSessionId("Studio"),
+                            source = "Studio",
+                        )
+                    } else {
+                        null
+                    }
                     renderThread = RenderThread(
                         name = "VitroStudioRender",
                         displayRefreshRateSource = com.izakfoster.vitro.gl.AndroidDisplayRefreshRateSource(
                             displayManager = displayManager,
                             displayIdProvider = displayTracker::currentDisplayId,
                         ),
+                        thermalStatusProvider = { powerSource.snapshot.value.thermalStatus },
+                        experimentTracker = studioTracker,
                     )
                     val motionFilter = MotionFilter()
                     val motionSource = MotionSource(context = appContext, filter = motionFilter)
-                    val powerSource = PowerSource(context = appContext)
                     return StudioViewModel(
                         packageId = packageId,
                         initialPresetId = presetId,
@@ -1006,6 +1032,7 @@ class StudioViewModel(
                         onDisplayIdChanged = { newDisplayId ->
                             displayTracker.updateDisplayId(newDisplayId)
                         },
+                        experimentTracker = studioTracker,
                     ) as T
                 }
             }

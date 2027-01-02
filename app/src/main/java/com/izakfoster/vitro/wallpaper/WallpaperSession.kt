@@ -15,6 +15,7 @@ import com.izakfoster.vitro.gl.FrameStats
 import com.izakfoster.vitro.gl.RenderConfig
 import com.izakfoster.vitro.pkg.PackageStore
 import com.izakfoster.vitro.signals.PowerSnapshot
+import com.izakfoster.vitro.signals.ThermalStatus
 import java.io.Closeable
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -73,6 +74,9 @@ class WallpaperSession(
 
     @Volatile
     private var closed: Boolean = false
+
+    @Volatile
+    private var latestThermalStatus: ThermalStatus = ThermalStatus.UNAVAILABLE
 
     // Accessed only on ioThread
     private var ioHandler: Handler? = null
@@ -144,7 +148,10 @@ class WallpaperSession(
         engines.remove(handle)
     }
 
+    internal fun currentThermalStatus(): ThermalStatus = latestThermalStatus
+
     fun onPowerSnapshot(snapshot: PowerSnapshot) {
+        latestThermalStatus = snapshot.thermalStatus
         val handler = ioHandler ?: return
         if (closed) return
         handler.post {

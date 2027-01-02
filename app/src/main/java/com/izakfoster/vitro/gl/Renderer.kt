@@ -3,6 +3,7 @@ package com.izakfoster.vitro.gl
 import android.opengl.GLES30
 import android.util.Log
 import com.izakfoster.vitro.BuildConfig
+import com.izakfoster.vitro.debug.CompileTraceContext
 import com.izakfoster.vitro.pkg.TextureBoundsValidator
 import com.izakfoster.vitro.pkg.model.LoadedPackage
 import com.izakfoster.vitro.pkg.model.ParamValue
@@ -114,13 +115,14 @@ class Renderer {
     fun loadPackage(
         pkg: LoadedPackage,
         preDecodedTextures: List<DecodedTexture>? = null,
+        compileContext: CompileTraceContext? = null,
     ): LoadResult {
         if (!isInitialized) {
             return LoadResult.Error("INIT", "Renderer is not initialized")
         }
         val caps = glCaps ?: return LoadResult.Error("INIT", "Missing GlCaps")
 
-        val compiled = when (val res = SceneProgram.compile(pkg.fragSource)) {
+        val compiled = when (val res = SceneProgram.compile(pkg.fragSource, compileContext)) {
             is SceneProgram.Result.Success -> res.sceneProgram
             is SceneProgram.Result.Error -> {
                 checkGlError("loadPackage.compileError")

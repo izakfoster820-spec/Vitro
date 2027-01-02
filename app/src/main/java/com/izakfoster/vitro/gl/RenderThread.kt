@@ -9,12 +9,15 @@ import android.util.Log
 import android.view.Choreographer
 import android.view.Display
 import android.view.Surface
+import com.izakfoster.vitro.BuildConfig
 import com.izakfoster.vitro.core.Clock
 import com.izakfoster.vitro.core.SystemClock
+import com.izakfoster.vitro.debug.Stage23bLifecycleTracker
 import com.izakfoster.vitro.pkg.TextureBoundsValidator
 import com.izakfoster.vitro.pkg.model.LoadedPackage
 import com.izakfoster.vitro.pkg.model.ParamValue
 import com.izakfoster.vitro.pkg.model.PostSpec
+import com.izakfoster.vitro.signals.ThermalStatus
 import com.izakfoster.vitro.signals.UniformInputs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -169,6 +172,8 @@ class RenderThread(
     private val caps: GlCapsProvider = DefaultGlCapsProvider,
     private val clock: Clock = SystemClock,
     private val displayRefreshRateSource: DisplayRefreshRateSource? = null,
+    private val thermalStatusProvider: (() -> ThermalStatus)? = null,
+    internal val experimentTracker: Stage23bLifecycleTracker? = null,
 ) {
     @Volatile
     var inputs: UniformInputs = UniformInputs.Neutral
@@ -489,6 +494,16 @@ class RenderThread(
             width = surfaceWidth,
             height = surfaceHeight,
         )
+        if (BuildConfig.DEBUG) {
+            experimentTracker?.onSurfaceAttached(
+                width = surfaceWidth,
+                height = surfaceHeight,
+                gateOpen = gateOpen,
+                renderState = renderState,
+                packageId = loadedPackage?.id ?: currentConfig.loadedPackage?.id,
+            )
+            syncRenderActive("SURFACE_ATTACH")
+        }
         renderer.onSurfaceResized(surfaceWidth, surfaceHeight, currentConfig.effectiveTier)
         applySurfaceFrameRateHint(surface, instrumentation.effectiveTargetFps)
 
@@ -519,6 +534,17 @@ class RenderThread(
         if (isReleased.get()) return
         if (open == gateOpen) return
         gateOpen = open
+
+        if (BuildConfig.DEBUG) {
+            experimentTracker?.onRenderThreadGateTransition(
+                open = open,
+                hasSurface = eglCore.hasWindowSurface,
+                renderState = renderState,
+                packageId = loadedPackage?.id ?: currentConfig.loadedPackage?.id,
+                tier = currentConfig.effectiveTier,
+            )
+            syncRenderActive(if (open) "GATE_OPEN" else "GATE_CLOSE")
+        }
 
         if (open) {
             // B6: wrap uTime only at an invisibility boundary once >= 3600 s.
@@ -670,7 +696,16 @@ class RenderThread(
             instrumentation.onInvalidatingStateTransition()
             return
         }
-        when (val result = renderer.loadPackage(pkg, preDecoded)) {
+        val compileContext = if (BuildConfig.DEBUG) {
+            experimentTracker?.nextCompileContext(
+                packageId = pkg.id,
+                contextGeneration = contextGeneration,
+                gateOpen = gateOpen,
+            )
+        } else {
+            null
+        }
+        when (val result = renderer.loadPackage(pkg, preDecoded, compileContext)) {
             is Renderer.LoadResult.Success -> {
                 loadedPackage = pkg
                 pendingOrLoadedPackage = pkg
@@ -701,10 +736,28 @@ class RenderThread(
         eglCore.destroyWindowSurface()
         attachedSurface = null
         detachRequested.set(false)
+        if (BuildConfig.DEBUG) {
+            experimentTracker?.onSurfaceDetached(
+                reason = "SURFACE_DETACH",
+                gateOpen = gateOpen,
+                renderState = renderState,
+                packageId = loadedPackage?.id ?: currentConfig.loadedPackage?.id,
+            )
+            syncRenderActive("SURFACE_DETACH")
+        }
     }
 
     private fun handleRelease() {
         cancelVsync()
+        if (BuildConfig.DEBUG) {
+            experimentTracker?.onRenderThreadReleased(
+                framesRendered = framesRendered,
+                gateOpen = gateOpen,
+                renderState = renderState,
+                tier = currentConfig.effectiveTier,
+                packageId = loadedPackage?.id ?: currentConfig.loadedPackage?.id,
+            )
+        }
         try {
             displayListenerCloseable?.close()
         } catch (_: Throwable) {
@@ -936,6 +989,9 @@ class RenderThread(
             cancelVsync()
             renderState = RenderState.FAILED
             lastErrorMessage = "EGL context rebuild failed"
+            if (BuildConfig.DEBUG) {
+                syncRenderActive("RENDER_FAILED")
+            }
             publishStats()
             return
         }
@@ -946,6 +1002,9 @@ class RenderThread(
                 cancelVsync()
                 renderState = RenderState.FAILED
                 lastErrorMessage = "Window surface rebuild failed"
+                if (BuildConfig.DEBUG) {
+                    syncRenderActive("RENDER_FAILED")
+                }
                 publishStats()
                 return
             }
@@ -978,6 +1037,9 @@ class RenderThread(
             cancelVsync()
             renderState = RenderState.FAILED
             lastErrorMessage = t.message ?: t::class.java.simpleName
+            if (BuildConfig.DEBUG) {
+                syncRenderActive("RENDER_FAILED")
+            }
         }
         instrumentation.onInvalidatingStateTransition()
         publishStats()
@@ -1006,13 +1068,30 @@ class RenderThread(
         }
     }
 
+    private fun isRenderActiveNow(): Boolean =
+        gateOpen && eglCore.hasWindowSurface && !detachRequested.get() && !isReleased.get() &&
+            renderState != RenderState.FAILED
+
+    private fun syncRenderActive(reason: String) {
+        experimentTracker?.updateRenderActive(
+            active = isRenderActiveNow(),
+            framesRendered = framesRendered,
+            reason = reason,
+            gateOpen = gateOpen,
+            hasSurface = eglCore.hasWindowSurface,
+            renderState = renderState,
+            tier = currentConfig.effectiveTier,
+            packageId = loadedPackage?.id ?: currentConfig.loadedPackage?.id,
+        )
+    }
+
     private fun publishStats() {
         val cpuSnap = instrumentation.cpuTracker.snapshot()
         val pacingSnap = instrumentation.pacingTracker.snapshot(
             isSustainedReady = cpuSnap.phase == MeasurementPhase.SUSTAINED_MEASUREMENT,
         )
         val gpuSnap = renderer.gpuTimingSnapshot()
-        _stats.value = FrameStats(
+        val snapshot = FrameStats(
             fps = measuredFps,
             frameMs = smoothedFrameMs,
             tier = currentConfig.effectiveTier,
@@ -1035,6 +1114,16 @@ class RenderThread(
             gpuStats = gpuSnap,
             pacingStats = pacingSnap,
         )
+        _stats.value = snapshot
+        if (BuildConfig.DEBUG) {
+            experimentTracker?.maybeEmitPeriodicSnapshot(
+                stats = snapshot,
+                thermalStatus = thermalStatusProvider?.invoke() ?: ThermalStatus.UNAVAILABLE,
+                gateOpen = gateOpen,
+                hasSurface = eglCore.hasWindowSurface,
+                renderActive = isRenderActiveNow(),
+            )
+        }
     }
 
     private fun isBloomActive(post: PostSpec): Boolean =
