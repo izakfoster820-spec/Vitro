@@ -1,0 +1,33 @@
+{
+  "schema": 2,
+  "id": "schema2-spike",
+  "name": "Schema 2 Spike",
+  "version": "1.0.0",
+  "post": {
+    "exposure": 1.0,
+    "tonemap": "aces",
+    "bloom": {
+      "enabled": true,
+      "threshold": 1.0,
+      "knee": 0.5,
+      "intensity": 0.4,
+      "radius": 0.85
+    }
+  },
+  "params": [
+    {
+      "id": "pAccent",
+      "type": "color",
+      "label": "Accent",
+      "default": "#7CF6FF"
+    }
+  ],
+  "paths": {
+    "high": {
+      "shader": "paths/high.frag"
+    },
+    "lite": {
+      "shader": "paths/lite.frag"
+    }
+  }
+}

@@ -9,6 +9,7 @@ import com.izakfoster.vitro.pkg.model.CrashedHashes
 import com.izakfoster.vitro.pkg.model.InstalledPackage
 import com.izakfoster.vitro.pkg.model.LoadedPackage
 import com.izakfoster.vitro.pkg.model.LoadedTexture
+import com.izakfoster.vitro.pkg.model.MultiPathPackage
 import com.izakfoster.vitro.pkg.model.ValidatorSentinel
 import kotlinx.serialization.encodeToString
 import java.io.File
@@ -132,6 +133,15 @@ class PackageStore(
     }
 
     /**
+     * Loads either a schema 1 package (adapted to a single default path) or a minimal
+     * schema 2 package (with `HIGH` and `LITE` paths) into [MultiPathPackage].
+     */
+    fun loadMultiPathPackage(id: String): MultiPathPackage? {
+        val installed = getInstalled(id) ?: return null
+        return PackagePathAdapter.fromDirectory(installed.manifest, installed.directory)
+    }
+
+    /**
      * Atomically installs a validated [stagingDir] into `packages/<id>` (§2.5).
      *
      * On replace (`replaceExisting == true`), moves existing `packages/<id>` -> `.trash/<id>-<ts>`,
@@ -245,15 +255,26 @@ class PackageStore(
 
     private fun readInstalledFromDir(dir: File): InstalledPackage? {
         val manifestFile = File(dir, "manifest.json")
-        val fragFile = File(dir, "scene.frag")
-        if (!manifestFile.isFile || !fragFile.isFile) return null
+        if (!manifestFile.isFile) return null
         val validated = ManifestValidator.validate(manifestFile.readBytes())
         if (validated !is ManifestValidationResult.Valid) return null
-        if (validated.manifest.id != dir.name) return null
+        val manifest = validated.manifest
+        if (manifest.id != dir.name) return null
+        when (manifest.schema) {
+            ManifestValidator.SCHEMA_V1 -> {
+                if (!File(dir, "scene.frag").isFile) return null
+            }
+            ManifestValidator.SCHEMA_V2 -> {
+                val pathsSpec = manifest.paths ?: return null
+                if (PackagePathAdapter.resolveSafeShaderFile(dir, pathsSpec.high.shader) == null) return null
+                if (PackagePathAdapter.resolveSafeShaderFile(dir, pathsSpec.lite.shader) == null) return null
+            }
+            else -> return null
+        }
         val preview = File(dir, "preview.webp").takeIf { it.isFile }
         return InstalledPackage(
             id = dir.name,
-            manifest = validated.manifest,
+            manifest = manifest,
             directory = dir,
             previewFile = preview,
             sizeBytes = directorySizeBytes(dir),
@@ -297,7 +318,7 @@ class PackageStore(
                 result.add(name)
             }
         }
-        for (dirName in listOf("textures", "assets")) {
+        for (dirName in listOf("textures", "assets", "paths")) {
             val subDir = File(root, dirName)
             if (subDir.isDirectory) {
                 subDir.listFiles()

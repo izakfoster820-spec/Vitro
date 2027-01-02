@@ -80,6 +80,7 @@ object UniformReflectionValidator {
     fun validate(
         manifest: Manifest,
         activeUniforms: List<ReflectedUniform>,
+        fileName: String = "scene.frag",
     ): ReflectionValidationResult {
         val paramsById = manifest.params.associateBy { it.id }
         val declaredSlots = manifest.textures.mapNotNull { it.slot }.toHashSet()
@@ -103,12 +104,14 @@ object UniformReflectionValidator {
                                 return invalid(
                                     "E501",
                                     "Engine uniform '${uniform.name}' must be sampler2D, found ${GlTypes.displayName(uniform.glType)}.",
+                                    fileName,
                                 )
                             }
                             if (texSlot !in declaredSlots) {
                                 return invalid(
                                     "E502",
                                     "Texture uniform '$baseName' references undeclared texture slot $texSlot in manifest.json.",
+                                    fileName,
                                 )
                             }
                         }
@@ -118,12 +121,14 @@ object UniformReflectionValidator {
                                 return invalid(
                                     "E501",
                                     "Engine uniform '${uniform.name}' must be vec2, found ${GlTypes.displayName(uniform.glType)}.",
+                                    fileName,
                                 )
                             }
                             if (texSizeSlot !in declaredSlots) {
                                 return invalid(
                                     "E502",
                                     "Texture size uniform '$baseName' references undeclared texture slot $texSizeSlot in manifest.json.",
+                                    fileName,
                                 )
                             }
                         }
@@ -133,11 +138,13 @@ object UniformReflectionValidator {
                                 ?: return invalid(
                                     "E501",
                                     "Unknown engine uniform '${uniform.name}'.",
+                                    fileName,
                                 )
                             if (isArray || uniform.glType != expected) {
                                 return invalid(
                                     "E501",
                                     "Engine uniform '${uniform.name}' must be ${GlTypes.displayName(expected)}, found ${GlTypes.displayName(uniform.glType)}.",
+                                    fileName,
                                 )
                             }
                         }
@@ -149,12 +156,14 @@ object UniformReflectionValidator {
                         ?: return invalid(
                             "E502",
                             "Uniform '${uniform.name}' is not declared in manifest.json params.",
+                            fileName,
                         )
                     val expected = expectedGlType(spec)
                     if (isArray || uniform.glType != expected) {
                         return invalid(
                             "E503",
                             "Parameter uniform '$baseName' must be ${GlTypes.displayName(expected)}, found ${GlTypes.displayName(uniform.glType)}.",
+                            fileName,
                         )
                     }
                 }
@@ -164,12 +173,14 @@ object UniformReflectionValidator {
                         return invalid(
                             "E502",
                             "Texture uniform '${uniform.name}' is not declared in manifest.json textures.",
+                            fileName,
                         )
                     }
                     if (isArray || uniform.glType != GlTypes.GL_SAMPLER_2D) {
                         return invalid(
                             "E503",
                             "Texture uniform '$baseName' must be sampler2D, found ${GlTypes.displayName(uniform.glType)}.",
+                            fileName,
                         )
                     }
                 }
@@ -178,6 +189,7 @@ object UniformReflectionValidator {
                     return invalid(
                         "E502",
                         "Uniform '${uniform.name}' is undeclared and must use a valid u*/p*/t* prefix.",
+                        fileName,
                     )
                 }
             }
@@ -190,8 +202,8 @@ object UniformReflectionValidator {
                     ImportWarning(
                         code = "W510",
                         stage = Stage.REFLECT,
-                        message = "Declared parameter '${param.id}' is unused in scene.frag.",
-                        file = "scene.frag",
+                        message = "Declared parameter '${param.id}' is unused in $fileName.",
+                        file = fileName,
                     ),
                 )
             }
@@ -204,8 +216,8 @@ object UniformReflectionValidator {
                     ImportWarning(
                         code = "W510",
                         stage = Stage.REFLECT,
-                        message = "Declared texture '$uniformName' is unused in scene.frag.",
-                        file = "scene.frag",
+                        message = "Declared texture '$uniformName' is unused in $fileName.",
+                        file = fileName,
                     ),
                 )
             }
@@ -221,13 +233,13 @@ object UniformReflectionValidator {
         is ParamSpec.EnumParam -> GlTypes.GL_INT
     }
 
-    private fun invalid(code: String, message: String): ReflectionValidationResult.Invalid =
+    private fun invalid(code: String, message: String, fileName: String): ReflectionValidationResult.Invalid =
         ReflectionValidationResult.Invalid(
             ImportError(
                 code = code,
                 stage = Stage.REFLECT,
                 message = message,
-                file = "scene.frag",
+                file = fileName,
             ),
         )
 }

@@ -37,14 +37,17 @@ object ShaderSourceRules {
         "out", "flat", "smooth", "centroid", "highp", "mediump", "lowp", "invariant",
     )
 
-    fun validate(sourceBytes: ByteArray): SourceValidationResult {
+    fun validate(
+        sourceBytes: ByteArray,
+        fileName: String = "scene.frag",
+    ): SourceValidationResult {
         if (sourceBytes.size > MAX_SOURCE_BYTES) {
             return SourceValidationResult.Invalid(
                 ImportError(
                     code = "E304",
                     stage = Stage.SOURCE,
-                    message = "scene.frag size (${sourceBytes.size} bytes) exceeds the 128 KB limit.",
-                    file = "scene.frag",
+                    message = "$fileName size (${sourceBytes.size} bytes) exceeds the 128 KB limit.",
+                    file = fileName,
                 ),
             )
         }
@@ -54,8 +57,8 @@ object ShaderSourceRules {
                 ImportError(
                     code = "E304",
                     stage = Stage.SOURCE,
-                    message = "scene.frag is not valid UTF-8.",
-                    file = "scene.frag",
+                    message = "$fileName is not valid UTF-8.",
+                    file = fileName,
                 ),
             )
 
@@ -68,8 +71,8 @@ object ShaderSourceRules {
                 ImportError(
                     code = "E301",
                     stage = Stage.SOURCE,
-                    message = "scene.frag is empty; first non-empty line must be '#version 300 es'.",
-                    file = "scene.frag",
+                    message = "$fileName is empty; first non-empty line must be '#version 300 es'.",
+                    file = fileName,
                     line = 1,
                     excerpt = SourceExcerpt.around(source, 1),
                 ),
@@ -81,8 +84,8 @@ object ShaderSourceRules {
                 ImportError(
                     code = "E301",
                     stage = Stage.SOURCE,
-                    message = "First non-empty line of scene.frag must be exactly '#version 300 es'.",
-                    file = "scene.frag",
+                    message = "First non-empty line of $fileName must be exactly '#version 300 es'.",
+                    file = fileName,
                     line = lineNo,
                     excerpt = SourceExcerpt.around(source, lineNo),
                 ),
@@ -111,7 +114,7 @@ object ShaderSourceRules {
                         code = "E302",
                         stage = Stage.SOURCE,
                         message = "Duplicate #version directive on line $startLineNo is not allowed.",
-                        file = "scene.frag",
+                        file = fileName,
                         line = startLineNo,
                         excerpt = SourceExcerpt.around(source, startLineNo),
                     ),
@@ -123,7 +126,7 @@ object ShaderSourceRules {
                         code = "E303",
                         stage = Stage.SOURCE,
                         message = "#extension directive on line $startLineNo is prohibited for cross-GPU portability.",
-                        file = "scene.frag",
+                        file = fileName,
                         line = startLineNo,
                         excerpt = SourceExcerpt.around(source, startLineNo),
                     ),
@@ -139,8 +142,8 @@ object ShaderSourceRules {
                 ImportError(
                     code = "E504",
                     stage = Stage.REFLECT,
-                    message = "scene.frag must declare 'out vec4 fragColor;' at location 0.",
-                    file = "scene.frag",
+                    message = "$fileName must declare 'out vec4 fragColor;' at location 0.",
+                    file = fileName,
                 ),
             )
         }
@@ -150,8 +153,8 @@ object ShaderSourceRules {
                 ImportError(
                     code = "E504",
                     stage = Stage.REFLECT,
-                    message = "scene.frag declares multiple fragment outputs (${outputs.joinToString { it.name }}); only 'fragColor' at location 0 is allowed.",
-                    file = "scene.frag",
+                    message = "$fileName declares multiple fragment outputs (${outputs.joinToString { it.name }}); only 'fragColor' at location 0 is allowed.",
+                    file = fileName,
                     line = extra.line,
                     excerpt = SourceExcerpt.around(source, extra.line),
                 ),
@@ -164,7 +167,7 @@ object ShaderSourceRules {
                     code = "E504",
                     stage = Stage.REFLECT,
                     message = "Fragment output must be named 'fragColor', found '${singleOutput.name}'.",
-                    file = "scene.frag",
+                    file = fileName,
                     line = singleOutput.line,
                     excerpt = SourceExcerpt.around(source, singleOutput.line),
                 ),
@@ -176,7 +179,7 @@ object ShaderSourceRules {
                     code = "E504",
                     stage = Stage.REFLECT,
                     message = "Fragment output 'fragColor' must be bound to location 0 (found location ${singleOutput.layoutLocation}).",
-                    file = "scene.frag",
+                    file = fileName,
                     line = singleOutput.line,
                     excerpt = SourceExcerpt.around(source, singleOutput.line),
                 ),

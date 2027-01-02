@@ -43,6 +43,7 @@ sealed interface ArchiveExtractResult {
  */
 object VtrArchiveReader {
     private val TEXTURE_PATH_REGEX = Regex("^(assets|textures)/[a-z0-9_-]{1,48}\\.(png|webp)$")
+    internal val PATH_SHADER_REGEX = Regex("^paths/[a-z0-9_-]{1,48}\\.frag$")
     private val ALLOWED_ROOT_FILES = setOf("manifest.json", "scene.frag", "preview.webp")
     private const val STREAM_BUFFER_SIZE = 16 * 1024
 
@@ -143,7 +144,7 @@ object VtrArchiveReader {
                     }
 
                     if (isDir) {
-                        if (normalized != "textures" && normalized != "assets") {
+                        if (normalized != "textures" && normalized != "assets" && normalized != "paths") {
                             return ArchiveExtractResult.Error(
                                 ImportError(
                                     code = "E104",
@@ -260,12 +261,12 @@ object VtrArchiveReader {
                 ),
             )
         }
-        if ("scene.frag" !in seenFiles) {
+        if ("scene.frag" !in seenFiles && seenFiles.none { PATH_SHADER_REGEX.matches(it) }) {
             return ArchiveExtractResult.Error(
                 ImportError(
                     code = "E108",
                     stage = Stage.ARCHIVE,
-                    message = "Required file 'scene.frag' is missing from the archive.",
+                    message = "Required shader file ('scene.frag' or 'paths/*.frag') is missing from the archive.",
                     file = "scene.frag",
                 ),
             )
@@ -301,7 +302,9 @@ object VtrArchiveReader {
     }
 
     private fun isWhitelistedFile(normalized: String): Boolean {
-        return normalized in ALLOWED_ROOT_FILES || TEXTURE_PATH_REGEX.matches(normalized)
+        return normalized in ALLOWED_ROOT_FILES ||
+            TEXTURE_PATH_REGEX.matches(normalized) ||
+            PATH_SHADER_REGEX.matches(normalized)
     }
 
     private fun computeRatioCeiling(entry: ZipEntry, archiveSize: Long, maxRatio: Long): Long {

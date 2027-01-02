@@ -166,6 +166,15 @@ class Renderer {
         return LoadResult.Success
     }
 
+    /**
+     * Loads the pre-resolved shader path inside [config] without inspecting schema version,
+     * Tier selection, or Path selection.
+     */
+    fun loadResolvedConfig(
+        config: ResolvedRenderConfig,
+        preDecodedTextures: List<DecodedTexture>? = null,
+    ): LoadResult = loadPackage(config.loadedPackage, preDecodedTextures)
+
     fun enterSafeMode() {
         isSafeMode = true
     }
@@ -177,11 +186,15 @@ class Renderer {
     }
 
     fun onSurfaceResized(width: Int, height: Int, tier: TierProfile) {
+        onSurfaceResized(width, height, RenderCeilings.fromTier(tier))
+    }
+
+    fun onSurfaceResized(width: Int, height: Int, ceilings: RenderCeilings) {
         surfaceWidth = width.coerceAtLeast(0)
         surfaceHeight = height.coerceAtLeast(0)
         if (!isInitialized || surfaceWidth <= 0 || surfaceHeight <= 0) return
         if (!isSafeMode && activeScene != null) {
-            hdrTargets?.ensureAllocated(surfaceWidth, surfaceHeight, tier)
+            hdrTargets?.ensureAllocated(surfaceWidth, surfaceHeight, ceilings)
             checkGlError("onSurfaceResized")
         }
     }
@@ -201,9 +214,52 @@ class Renderer {
         inputs: UniformInputs,
         paramValues: Map<String, ParamValue>,
         postOverride: PostSpec?,
+        config: ResolvedRenderConfig,
+        onColorSample: ((rgba: ByteArray, width: Int, height: Int) -> Unit)? = null,
+        recordGpuTimingStats: Boolean = true,
+    ) {
+        renderFrameInternal(
+            timeSec = timeSec,
+            inputs = inputs,
+            paramValues = paramValues,
+            postOverride = postOverride,
+            ceilings = config.ceilings,
+            sceneQuality = config.sceneQuality,
+            onColorSample = onColorSample,
+            recordGpuTimingStats = recordGpuTimingStats,
+        )
+    }
+
+    fun renderFrame(
+        timeSec: Float,
+        inputs: UniformInputs,
+        paramValues: Map<String, ParamValue>,
+        postOverride: PostSpec?,
         tier: TierProfile,
         onColorSample: ((rgba: ByteArray, width: Int, height: Int) -> Unit)? = null,
         recordGpuTimingStats: Boolean = true,
+    ) {
+        renderFrameInternal(
+            timeSec = timeSec,
+            inputs = inputs,
+            paramValues = paramValues,
+            postOverride = postOverride,
+            ceilings = RenderCeilings.fromTier(tier),
+            sceneQuality = tier.uQuality,
+            onColorSample = onColorSample,
+            recordGpuTimingStats = recordGpuTimingStats,
+        )
+    }
+
+    private fun renderFrameInternal(
+        timeSec: Float,
+        inputs: UniformInputs,
+        paramValues: Map<String, ParamValue>,
+        postOverride: PostSpec?,
+        ceilings: RenderCeilings,
+        sceneQuality: Int,
+        onColorSample: ((rgba: ByteArray, width: Int, height: Int) -> Unit)?,
+        recordGpuTimingStats: Boolean,
     ) {
         lastFrameRenderedScene = false
         if (!isInitialized || surfaceWidth <= 0 || surfaceHeight <= 0) return
@@ -219,7 +275,7 @@ class Renderer {
             return
         }
 
-        if (!targets.ensureAllocated(surfaceWidth, surfaceHeight, tier)) {
+        if (!targets.ensureAllocated(surfaceWidth, surfaceHeight, ceilings)) {
             safePass?.draw(surfaceWidth, surfaceHeight)
             checkGlError("renderFrame.fboFallback")
             return
@@ -234,7 +290,7 @@ class Renderer {
         // Non-blocking poll of previously issued GPU timer queries before opening new ones.
         gpuPassTimer.pollCompletedQueries(isSustainedPhase = recordGpuTimingStats)
 
-        // Pass 1: Scene -> HDR target at tier-scaled resolution
+        // Pass 1: Scene -> HDR target at ceiling-scaled resolution
         val sceneTimed = gpuPassTimer.beginPass(GpuPass.SCENE, recordInStats = recordGpuTimingStats)
         try {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneTarget.fboId)
@@ -244,7 +300,7 @@ class Renderer {
                 sceneWidth = sceneTarget.width,
                 sceneHeight = sceneTarget.height,
                 inputs = inputs,
-                quality = tier.uQuality,
+                quality = sceneQuality,
                 paramValues = paramValues,
                 textures = scene.textures,
             )
@@ -481,5 +537,29 @@ class Renderer {
         private const val TAG = "VitroRenderer"
         const val COLOR_SAMPLE_SIZE: Int = 32
         private const val COLOR_SAMPLE_BYTE_COUNT: Int = COLOR_SAMPLE_SIZE * COLOR_SAMPLE_SIZE * 4
+
+        /**
+         * Pure JVM helper projecting the exact frame parameters derived by [Renderer]
+         * from a [ResolvedRenderConfig] without inspecting schema version, Tier selection,
+         * or Path selection.
+         */
+        fun planFrame(
+            surfaceWidth: Int,
+            surfaceHeight: Int,
+            config: ResolvedRenderConfig,
+            postOverride: PostSpec? = null,
+        ): ResolvedFramePlan {
+            val sceneSize = config.ceilings.sceneSize(surfaceWidth, surfaceHeight)
+            val bloomMipSizes = config.ceilings.bloomMipSizes(sceneSize.width, sceneSize.height)
+            return ResolvedFramePlan(
+                packageId = config.packageId,
+                fragSource = config.loadedPackage.fragSource,
+                sceneSize = sceneSize,
+                bloomMipSizes = bloomMipSizes,
+                fpsCap = config.ceilings.fpsCap,
+                sceneQuality = config.sceneQuality,
+                post = postOverride ?: config.loadedPackage.post,
+            )
+        }
     }
 }

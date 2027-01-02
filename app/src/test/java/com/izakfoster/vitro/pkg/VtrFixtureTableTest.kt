@@ -64,11 +64,13 @@ class VtrFixtureTableTest {
                 expectedStage = Stage.MANIFEST,
                 expectedJsonPathSubstring = "presets[0].values.pDoesNotExist",
             ),
+            // Schema 2 is now supported in Stage 2.4; schema_2 fixture's unknown key fails with E202.
+            // Unsupported future schemas (schema > 2) reporting E201 first are covered in Schema2ValidationTest.
             FixtureExpectation(
                 "schema_2",
-                expectedErrorCode = "E201",
+                expectedErrorCode = "E202",
                 expectedStage = Stage.MANIFEST,
-                expectedJsonPathSubstring = "schema",
+                expectedJsonPathSubstring = "futureFeatureFlag",
             ),
             FixtureExpectation("no_version_line", expectedErrorCode = "E301", expectedStage = Stage.SOURCE),
             FixtureExpectation("has_extension", expectedErrorCode = "E303", expectedStage = Stage.SOURCE),

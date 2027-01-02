@@ -32,6 +32,10 @@ sealed interface ManifestValidationResult {
  */
 object ManifestValidator {
     const val SUPPORTED_SCHEMA: Int = 1
+    const val MIN_SUPPORTED_SCHEMA: Int = 1
+    const val MAX_SUPPORTED_SCHEMA: Int = 2
+    const val SCHEMA_V1: Int = 1
+    const val SCHEMA_V2: Int = 2
     const val MAX_MANIFEST_BYTES: Int = 64 * 1024
     const val MAX_SLOT_TEXTURES: Int = 4
     const val MAX_TEXTURES: Int = 8
@@ -41,12 +45,16 @@ object ManifestValidator {
     private val TEXTURE_UNIFORM_REGEX = Regex("^t[A-Z][A-Za-z0-9]{0,30}$")
     private val TEXTURE_FILE_REGEX = Regex("^textures/[a-z0-9_-]{1,48}\\.(png|webp)$")
     private val SLOT_TEXTURE_PATH_REGEX = Regex("^(assets|textures)/[a-z0-9_-]{1,48}\\.(png|webp)$")
+    private val PATH_SHADER_REGEX = Regex("^paths/[a-z0-9_-]{1,48}\\.frag$")
     private val PARAM_ID_REGEX = Regex("^p[A-Z][A-Za-z0-9]{0,30}$")
 
     private val ROOT_KEYS = setOf(
         "schema", "id", "name", "version", "author", "description", "license",
         "post", "textures", "params", "presets",
     )
+    private val ROOT_KEYS_V2 = ROOT_KEYS + "paths"
+    private val PATHS_KEYS = setOf("high", "lite")
+    private val PATH_SPEC_KEYS = setOf("shader")
     private val POST_KEYS = setOf("exposure", "tonemap", "bloom")
     private val BLOOM_KEYS = setOf("enabled", "threshold", "knee", "intensity", "radius")
     private val SLOT_TEXTURE_KEYS = setOf("slot", "path", "filter", "wrap", "colorSpace", "mipmaps")
@@ -84,26 +92,27 @@ object ManifestValidator {
         val root = rootElement as? JsonObject
             ?: return invalid("E200", "manifest.json root must be a JSON object.")
 
-        // 1. Validate schema version FIRST so schema > 1 reports E201 even if v2 adds new keys.
+        // 1. Validate schema version FIRST so schema > MAX_SUPPORTED_SCHEMA reports E201 even if newer schemas add keys.
         val schemaVal = StrictJsonPrimitives.asIntOrNull(root["schema"])
             ?: return invalid("E201", "schema: required integer schema version is missing or invalid.", jsonPath = "schema")
-        if (schemaVal > SUPPORTED_SCHEMA) {
+        if (schemaVal > MAX_SUPPORTED_SCHEMA) {
             return invalid(
                 "E201",
                 "schema: manifest schema $schemaVal requires a newer version of Vitro.",
                 jsonPath = "schema",
             )
         }
-        if (schemaVal != SUPPORTED_SCHEMA) {
+        if (schemaVal < MIN_SUPPORTED_SCHEMA) {
             return invalid(
                 "E201",
-                "schema: unsupported manifest schema $schemaVal (expected $SUPPORTED_SCHEMA).",
+                "schema: unsupported manifest schema $schemaVal (expected $MIN_SUPPORTED_SCHEMA..$MAX_SUPPORTED_SCHEMA).",
                 jsonPath = "schema",
             )
         }
 
-        // 2. Reject unknown root keys (E202).
-        findUnknownKey(root, ROOT_KEYS)?.let { key ->
+        // 2. Reject unknown root keys (E202). Schema 1 continues to reject "paths".
+        val allowedRootKeys = if (schemaVal == SCHEMA_V2) ROOT_KEYS_V2 else ROOT_KEYS
+        findUnknownKey(root, allowedRootKeys)?.let { key ->
             return invalid("E202", "Unknown key '$key' in manifest.json.", jsonPath = key)
         }
 
@@ -123,7 +132,36 @@ object ManifestValidator {
         // 7. Validate optional presets array (E202 / E208).
         validatePresets(root["presets"], declaredParams)?.let { return ManifestValidationResult.Invalid(it) }
 
-        // 8. Decode into @Serializable Manifest using strict Json to guarantee model parity.
+        // 8. Validate schema-specific shader/path requirements.
+        if (schemaVal == SCHEMA_V1) {
+            if (availableFiles != null) {
+                if ("scene.frag" !in availableFiles) {
+                    return ManifestValidationResult.Invalid(
+                        ImportError(
+                            code = "E108",
+                            stage = Stage.ARCHIVE,
+                            message = "Required file 'scene.frag' is missing from schema 1 archive.",
+                            file = "scene.frag",
+                        ),
+                    )
+                }
+                val unexpectedPathFile = availableFiles.firstOrNull { it.startsWith("paths/") }
+                if (unexpectedPathFile != null) {
+                    return ManifestValidationResult.Invalid(
+                        ImportError(
+                            code = "E104",
+                            stage = Stage.ARCHIVE,
+                            message = "Unexpected path shader '$unexpectedPathFile' is not allowed in a schema 1 package.",
+                            file = unexpectedPathFile,
+                        ),
+                    )
+                }
+            }
+        } else {
+            validatePaths(root["paths"], availableFiles)?.let { return ManifestValidationResult.Invalid(it) }
+        }
+
+        // 9. Decode into @Serializable Manifest using strict Json to guarantee model parity.
         val manifest = try {
             VitroJson.strict.decodeFromJsonElement<Manifest>(root)
         } catch (e: SerializationException) {
@@ -552,6 +590,80 @@ object ManifestValidator {
             }
         }
         return null
+    }
+
+    private fun validatePaths(
+        element: JsonElement?,
+        availableFiles: Set<String>?,
+    ): ImportError? {
+        val obj = element as? JsonObject
+            ?: return error("E210", "paths: required JSON object for schema 2 manifest.", jsonPath = "paths")
+
+        findUnknownKey(obj, PATHS_KEYS)?.let { key ->
+            return error("E202", "paths.$key: unknown key.", jsonPath = "paths.$key")
+        }
+
+        val highResult = validatePathEntry(obj, "high", availableFiles)
+        if (highResult.error != null) return highResult.error
+
+        val liteResult = validatePathEntry(obj, "lite", availableFiles)
+        if (liteResult.error != null) return liteResult.error
+
+        if (highResult.shaderPath == liteResult.shaderPath) {
+            return error(
+                "E210",
+                "paths.lite.shader: must reference a distinct shader file from paths.high.shader.",
+                jsonPath = "paths.lite.shader",
+            )
+        }
+        return null
+    }
+
+    private data class PathEntryValidation(
+        val shaderPath: String? = null,
+        val error: ImportError? = null,
+    )
+
+    private fun validatePathEntry(
+        pathsObj: JsonObject,
+        name: String,
+        availableFiles: Set<String>?,
+    ): PathEntryValidation {
+        val pathPrefix = "paths.$name"
+        val entryObj = pathsObj[name] as? JsonObject
+            ?: return PathEntryValidation(
+                error = error("E210", "$pathPrefix: required JSON object.", jsonPath = pathPrefix),
+            )
+
+        findUnknownKey(entryObj, PATH_SPEC_KEYS)?.let { key ->
+            return PathEntryValidation(
+                error = error("E202", "$pathPrefix.$key: unknown key.", jsonPath = "$pathPrefix.$key"),
+            )
+        }
+
+        val shader = StrictJsonPrimitives.asStringOrNull(entryObj["shader"])
+            ?: return PathEntryValidation(
+                error = error("E210", "$pathPrefix.shader: required string path.", jsonPath = "$pathPrefix.shader"),
+            )
+        if (!PATH_SHADER_REGEX.matches(shader)) {
+            return PathEntryValidation(
+                error = error(
+                    "E210",
+                    "$pathPrefix.shader: '$shader' must match ^paths/[a-z0-9_-]{1,48}\\.frag$.",
+                    jsonPath = "$pathPrefix.shader",
+                ),
+            )
+        }
+        if (availableFiles != null && shader !in availableFiles) {
+            return PathEntryValidation(
+                error = error(
+                    "E210",
+                    "$pathPrefix.shader: referenced shader '$shader' does not exist in archive.",
+                    jsonPath = "$pathPrefix.shader",
+                ),
+            )
+        }
+        return PathEntryValidation(shaderPath = shader)
     }
 
     private fun validateOptionalFloatRange(

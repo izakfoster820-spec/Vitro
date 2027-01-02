@@ -34,7 +34,7 @@ class HdrTargets(
 
     private var allocatedSurfaceW: Int = 0
     private var allocatedSurfaceH: Int = 0
-    private var allocatedTier: TierProfile? = null
+    private var allocatedCeilings: RenderCeilings? = null
 
     val isAllocated: Boolean
         get() = sceneTarget != null
@@ -43,27 +43,34 @@ class HdrTargets(
      * Ensures scene and bloom FBOs exist for the requested surface size and tier.
      * Reallocates cleanly on resize or tier switch without leaking textures or FBOs.
      */
-    fun ensureAllocated(surfaceWidth: Int, surfaceHeight: Int, tier: TierProfile): Boolean {
+    fun ensureAllocated(surfaceWidth: Int, surfaceHeight: Int, tier: TierProfile): Boolean =
+        ensureAllocated(surfaceWidth, surfaceHeight, RenderCeilings.fromTier(tier))
+
+    /**
+     * Ensures scene and bloom FBOs exist for the requested surface size and [ceilings].
+     * Reallocates cleanly on resize or ceiling change without leaking textures or FBOs.
+     */
+    fun ensureAllocated(surfaceWidth: Int, surfaceHeight: Int, ceilings: RenderCeilings): Boolean {
         if (surfaceWidth <= 0 || surfaceHeight <= 0) return false
         if (isAllocated &&
             allocatedSurfaceW == surfaceWidth &&
             allocatedSurfaceH == surfaceHeight &&
-            allocatedTier == tier
+            allocatedCeilings == ceilings
         ) {
             return true
         }
 
         release()
 
-        val sceneSize = tier.sceneSize(surfaceWidth, surfaceHeight)
-        val mipSizes = tier.bloomMipSizes(sceneSize.width, sceneSize.height)
+        val sceneSize = ceilings.sceneSize(surfaceWidth, surfaceHeight)
+        val mipSizes = ceilings.bloomMipSizes(sceneSize.width, sceneSize.height)
 
         for (candidate in fallbackLadder(preferredFormat)) {
             if (tryAllocateAll(candidate, sceneSize, mipSizes)) {
                 activeFormat = candidate
                 allocatedSurfaceW = surfaceWidth
                 allocatedSurfaceH = surfaceHeight
-                allocatedTier = tier
+                allocatedCeilings = ceilings
                 return true
             }
             release()
@@ -112,7 +119,7 @@ class HdrTargets(
         bloomUpTargets = emptyList()
         allocatedSurfaceW = 0
         allocatedSurfaceH = 0
-        allocatedTier = null
+        allocatedCeilings = null
     }
 
     private fun tryAllocateAll(

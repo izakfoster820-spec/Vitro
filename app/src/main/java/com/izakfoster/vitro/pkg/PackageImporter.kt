@@ -233,27 +233,112 @@ class PackageImporter(
                 is ManifestValidationResult.Invalid -> return ImportResult.Failed(res.error)
             }
 
-            // Stage 3: Static GLSL source rules
-            val fragBytes = File(stagingDir, "scene.frag").readBytes()
-            val fragSource = when (val res = ShaderSourceRules.validate(fragBytes)) {
-                is SourceValidationResult.Valid -> res.source
-                is SourceValidationResult.Invalid -> return ImportResult.Failed(res.error)
-            }
+            // Stage 3 & Stage 4: Static GLSL source rules + GPU validation wrapped in crash sentinel
+            val warnings = when (manifest.schema) {
+                ManifestValidator.SCHEMA_V1 -> {
+                    val fragBytes = File(stagingDir, "scene.frag").readBytes()
+                    val fragSource = when (val res = ShaderSourceRules.validate(fragBytes, fileName = "scene.frag")) {
+                        is SourceValidationResult.Valid -> res.source
+                        is SourceValidationResult.Invalid -> return ImportResult.Failed(res.error)
+                    }
 
-            // Stage 4: GPU validation wrapped in crash sentinel (`state/validating.json`)
-            AtomicFile.writeText(
-                paths.validatingSentinelFile,
-                VitroJson.strict.encodeToString(ValidatorSentinel(id = manifest.id, sha256 = sha256)),
-            )
-            val glOutcome = try {
-                shaderValidator.validate(manifest, fragSource, stagingDir)
-            } finally {
-                paths.validatingSentinelFile.delete()
-            }
+                    AtomicFile.writeText(
+                        paths.validatingSentinelFile,
+                        VitroJson.strict.encodeToString(ValidatorSentinel(id = manifest.id, sha256 = sha256)),
+                    )
+                    val glOutcome = try {
+                        shaderValidator.validate(manifest, fragSource, stagingDir)
+                    } finally {
+                        paths.validatingSentinelFile.delete()
+                    }
 
-            val warnings = when (glOutcome) {
-                is ShaderValidationOutcome.Valid -> glOutcome.warnings
-                is ShaderValidationOutcome.Invalid -> return ImportResult.Failed(glOutcome.error)
+                    when (glOutcome) {
+                        is ShaderValidationOutcome.Valid -> glOutcome.warnings
+                        is ShaderValidationOutcome.Invalid -> return ImportResult.Failed(glOutcome.error)
+                    }
+                }
+
+                ManifestValidator.SCHEMA_V2 -> {
+                    val pathsSpec = manifest.paths ?: return ImportResult.Failed(
+                        ImportError(
+                            code = "E210",
+                            stage = Stage.MANIFEST,
+                            message = "paths: required object is missing for schema 2 manifest.",
+                            file = "manifest.json",
+                            jsonPath = "paths",
+                        ),
+                    )
+                    val highFile = PackagePathAdapter.resolveSafeShaderFile(stagingDir, pathsSpec.high.shader)
+                        ?: return ImportResult.Failed(
+                            ImportError(
+                                code = "E210",
+                                stage = Stage.MANIFEST,
+                                message = "paths.high.shader: missing or invalid shader file '${pathsSpec.high.shader}'.",
+                                file = pathsSpec.high.shader,
+                                jsonPath = "paths.high.shader",
+                            ),
+                        )
+                    val liteFile = PackagePathAdapter.resolveSafeShaderFile(stagingDir, pathsSpec.lite.shader)
+                        ?: return ImportResult.Failed(
+                            ImportError(
+                                code = "E210",
+                                stage = Stage.MANIFEST,
+                                message = "paths.lite.shader: missing or invalid shader file '${pathsSpec.lite.shader}'.",
+                                file = pathsSpec.lite.shader,
+                                jsonPath = "paths.lite.shader",
+                            ),
+                        )
+
+                    val highSource = when (
+                        val res = ShaderSourceRules.validate(highFile.readBytes(), fileName = pathsSpec.high.shader)
+                    ) {
+                        is SourceValidationResult.Valid -> res.source
+                        is SourceValidationResult.Invalid -> return ImportResult.Failed(res.error)
+                    }
+                    val liteSource = when (
+                        val res = ShaderSourceRules.validate(liteFile.readBytes(), fileName = pathsSpec.lite.shader)
+                    ) {
+                        is SourceValidationResult.Valid -> res.source
+                        is SourceValidationResult.Invalid -> return ImportResult.Failed(res.error)
+                    }
+
+                    AtomicFile.writeText(
+                        paths.validatingSentinelFile,
+                        VitroJson.strict.encodeToString(ValidatorSentinel(id = manifest.id, sha256 = sha256)),
+                    )
+                    val collectedWarnings = mutableListOf<ImportWarning>()
+                    try {
+                        for ((shaderPath, source) in listOf(
+                            pathsSpec.high.shader to highSource,
+                            pathsSpec.lite.shader to liteSource,
+                        )) {
+                            when (val glOutcome = shaderValidator.validate(manifest, source, stagingDir)) {
+                                is ShaderValidationOutcome.Valid -> collectedWarnings.addAll(glOutcome.warnings)
+                                is ShaderValidationOutcome.Invalid -> {
+                                    val err = if (glOutcome.error.file == "scene.frag") {
+                                        glOutcome.error.copy(file = shaderPath)
+                                    } else {
+                                        glOutcome.error
+                                    }
+                                    return ImportResult.Failed(err)
+                                }
+                            }
+                        }
+                    } finally {
+                        paths.validatingSentinelFile.delete()
+                    }
+                    collectedWarnings
+                }
+
+                else -> return ImportResult.Failed(
+                    ImportError(
+                        code = "E201",
+                        stage = Stage.MANIFEST,
+                        message = "schema: unsupported manifest schema ${manifest.schema}.",
+                        file = "manifest.json",
+                        jsonPath = "schema",
+                    ),
+                )
             }
 
             // Stage 5: Atomic install or replace confirmation handoff

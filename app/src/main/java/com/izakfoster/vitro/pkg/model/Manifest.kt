@@ -8,8 +8,19 @@ import kotlinx.serialization.json.JsonElement
 import java.io.File
 
 /**
- * Strict schema-1 `.vtr` package manifest model (§2.2).
+ * Strict schema-1 and minimal schema-2 `.vtr` package manifest model (§2.2, Stage 2.4).
  */
+@Serializable
+data class PathSpec(
+    val shader: String,
+)
+
+@Serializable
+data class ManifestPaths(
+    val high: PathSpec,
+    val lite: PathSpec,
+)
+
 @Serializable
 data class Manifest(
     val schema: Int,
@@ -23,6 +34,7 @@ data class Manifest(
     val textures: List<TextureSpec> = emptyList(),
     val params: List<ParamSpec> = emptyList(),
     val presets: List<BuiltInPreset> = emptyList(),
+    val paths: ManifestPaths? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
